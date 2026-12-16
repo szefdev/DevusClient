@@ -1,0 +1,37 @@
+{
+  "name": "devus-launcher",
+  "version": "1.0.0",
+  "description": "Devus Launcher — Standalone Minecraft Fabric Launcher with GitHub Auto-Updates & Microsoft OAuth",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win nsis msi",
+    "dist:linux": "electron-builder --linux AppImage deb",
+    "dist:mac": "electron-builder --mac dmg"
+  },
+  "build": {
+    "appId": "studio.devus.launcher",
+    "productName": "Devus Launcher",
+    "directories": {
+      "output": "../../release-artifacts"
+    },
+    "win": {
+      "target": ["nsis", "msi"]
+    },
+    "linux": {
+      "target": ["AppImage", "deb"],
+      "category": "Game"
+    },
+    "mac": {
+      "target": ["dmg"],
+      "category": "public.app-category.games"
+    }
+  },
+  "dependencies": {
+    "electron-updater": "^6.6.2"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  }
+}

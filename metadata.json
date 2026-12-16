@@ -1,0 +1,6 @@
+{
+  "name": "Devus Client Ultimate",
+  "description": "Ekosystem Minecraft Java Edition (Fabric): Devus Launcher, Devus Client, Cosmetics Studio, Devus Admin i Devus API v1 — PLAY DIFFERENT.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
