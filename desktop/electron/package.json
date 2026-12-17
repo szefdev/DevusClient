@@ -1,30 +1,43 @@
 {
   "name": "devus-launcher",
   "version": "1.0.0",
-  "description": "Devus Launcher — Standalone Minecraft Fabric Launcher with GitHub Auto-Updates & Microsoft OAuth",
+  "description": "Devus Launcher — Standalone Minecraft Fabric Launcher with GitHub Auto-Updates & In-Game Account Switcher",
+  "author": "Devus Studio",
+  "license": "MIT",
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
-    "dist:win": "electron-builder --win nsis msi",
-    "dist:linux": "electron-builder --linux AppImage deb",
-    "dist:mac": "electron-builder --mac dmg"
+    "dist:win": "electron-builder --win nsis portable --publish never",
+    "dist:linux": "electron-builder --linux AppImage deb --publish never",
+    "dist:mac": "electron-builder --mac dmg --publish never"
   },
   "build": {
     "appId": "studio.devus.launcher",
     "productName": "Devus Launcher",
+    "publish": null,
     "directories": {
       "output": "../../release-artifacts"
     },
     "win": {
-      "target": ["nsis", "msi"]
+      "target": ["nsis", "portable"]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Devus-Launcher-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "Devus-Launcher-${version}-Portable.${ext}"
     },
     "linux": {
       "target": ["AppImage", "deb"],
-      "category": "Game"
+      "category": "Game",
+      "artifactName": "Devus-Launcher-${version}.${ext}"
     },
     "mac": {
       "target": ["dmg"],
-      "category": "public.app-category.games"
+      "category": "public.app-category.games",
+      "artifactName": "Devus-Launcher-${version}.${ext}"
     }
   },
   "dependencies": {

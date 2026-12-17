@@ -4,9 +4,25 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const BASE_URL = (process.env.DEVUS_APP_URL || 'http://127.0.0.1:3000').replace(/\/+$/, '');
-const DEVUS_LAUNCHER_URL = `${BASE_URL}/?mode=launcher`;
+const LOCAL_URL = 'http://127.0.0.1:3000';
+const HOSTED_URL = 'https://ais-pre-yxq4jh62f4vp5wuq2nw7a6-1044060733845.europe-west2.run.app';
 const DEFAULT_GITHUB_REPO = process.env.DEVUS_GITHUB_REPO || '';
+
+async function resolveLauncherTarget() {
+  if (process.env.DEVUS_APP_URL) {
+    const clean = process.env.DEVUS_APP_URL.replace(/\/+$/, '');
+    return { baseUrl: clean, launcherUrl: `${clean}/?mode=launcher` };
+  }
+  try {
+    const resp = await fetch(`${LOCAL_URL}/api/v1/health`, { signal: AbortSignal.timeout(450) });
+    if (resp.ok) {
+      return { baseUrl: LOCAL_URL, launcherUrl: `${LOCAL_URL}/?mode=launcher` };
+    }
+  } catch {
+    // Local dev server not running; use hosted Devus backend
+  }
+  return { baseUrl: HOSTED_URL, launcherUrl: `${HOSTED_URL}/?mode=launcher` };
+}
 
 function resolveGameDir(rawDir) {
   if (!rawDir || typeof rawDir !== 'string') {
@@ -24,7 +40,8 @@ if (!gotLock) {
 } else {
   let mainWindow = null;
 
-  function createWindow() {
+  async function createWindow() {
+    const { baseUrl, launcherUrl } = await resolveLauncherTarget();
     mainWindow = new BrowserWindow({
       width: 1380,
       height: 860,
@@ -41,13 +58,13 @@ if (!gotLock) {
       },
     });
 
-    mainWindow.loadURL(DEVUS_LAUNCHER_URL);
+    mainWindow.loadURL(launcherUrl);
 
     mainWindow.webContents.setWindowOpenHandler(({ url }) => {
       if (
         url.startsWith('https://login.microsoftonline.com') ||
         url.startsWith('https://login.live.com') ||
-        url.startsWith(BASE_URL)
+        url.startsWith(baseUrl)
       ) {
         return { action: 'allow' };
       }
