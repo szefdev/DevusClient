@@ -87,13 +87,28 @@ interface EcosystemContextValue {
   saveProfile: (profile: Partial<ClientProfile>) => Promise<void>;
   deleteProfile: (id: string) => Promise<void>;
   installModrinthMod: (payload: {
-    profileId: string;
-    projectId: string;
-    slug: string;
-    title: string;
-    description: string;
+    profileId?: string;
+    profileIds?: string[];
+    projectId?: string;
+    slug?: string;
+    title?: string;
+    description?: string;
     iconUrl?: string;
     author?: string;
+  }) => Promise<{ installedProfileCount?: number; addedDependencies?: string[] }>;
+  installCustomMods: (payload: {
+    profileId?: string;
+    profileIds?: string[];
+    mods: Array<{
+      name: string;
+      slug?: string;
+      fileName?: string;
+      version?: string;
+      description?: string;
+      sha256?: string;
+      sizeMb?: number;
+      downloadUrl?: string;
+    }>;
   }) => Promise<void>;
   updateModules: (next: DevusModule[]) => Promise<void>;
   updateLauncherSettings: (patch: Partial<LauncherSettings>) => Promise<void>;
@@ -477,15 +492,41 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
 
   const installModrinthMod = useCallback(
     async (payload: {
-      profileId: string;
-      projectId: string;
-      slug: string;
-      title: string;
-      description: string;
+      profileId?: string;
+      profileIds?: string[];
+      projectId?: string;
+      slug?: string;
+      title?: string;
+      description?: string;
       iconUrl?: string;
       author?: string;
     }) => {
       const resp = await devusApi.installModrinthMod(payload);
+      setProfiles(resp.profiles);
+      return {
+        installedProfileCount: resp.installedProfileCount,
+        addedDependencies: resp.addedDependencies,
+      };
+    },
+    []
+  );
+
+  const installCustomMods = useCallback(
+    async (payload: {
+      profileId?: string;
+      profileIds?: string[];
+      mods: Array<{
+        name: string;
+        slug?: string;
+        fileName?: string;
+        version?: string;
+        description?: string;
+        sha256?: string;
+        sizeMb?: number;
+        downloadUrl?: string;
+      }>;
+    }) => {
+      const resp = await devusApi.installCustomMods(payload);
       setProfiles(resp.profiles);
     },
     []
@@ -595,6 +636,7 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
     saveProfile,
     deleteProfile,
     installModrinthMod,
+    installCustomMods,
     updateModules,
     updateLauncherSettings,
     updateClientSettings,

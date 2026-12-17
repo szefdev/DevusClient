@@ -387,7 +387,7 @@ function createSeedDatabase(): DevusDatabase {
         accountId: 'acc-devus-owner',
         minecraftVersion: '1.21.4',
         fabricLoaderVersion: '0.16.10',
-        gameDir: '~/.devus/instances/devus-pvp',
+        gameDir: '~/devus/profiles/devus-pvp',
         ramMb: 4096,
         javaPath: '/usr/lib/jvm/temurin-21/bin/java',
         jvmArgs: '-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200',
@@ -404,7 +404,7 @@ function createSeedDatabase(): DevusDatabase {
         accountId: 'acc-devus-owner',
         minecraftVersion: '1.21.5',
         fabricLoaderVersion: '0.16.12',
-        gameDir: '~/.devus/instances/devus-survival',
+        gameDir: '~/devus/profiles/devus-survival',
         ramMb: 6144,
         javaPath: '/usr/lib/jvm/temurin-21/bin/java',
         jvmArgs: '-XX:+UseZGC -XX:+ZGenerational',
@@ -421,7 +421,7 @@ function createSeedDatabase(): DevusDatabase {
         accountId: 'acc-devus-owner',
         minecraftVersion: '26.1',
         fabricLoaderVersion: '0.18.0',
-        gameDir: '~/.devus/instances/devus-perf',
+        gameDir: '~/devus/profiles/devus-perf',
         ramMb: 8192,
         javaPath: '/usr/lib/jvm/temurin-25/bin/java',
         jvmArgs: '-XX:+UseG1GC -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40',
@@ -438,7 +438,7 @@ function createSeedDatabase(): DevusDatabase {
         accountId: 'acc-ms-player',
         minecraftVersion: '1.21.4',
         fabricLoaderVersion: '0.16.10',
-        gameDir: '~/.devus/instances/devus-vanilla',
+        gameDir: '~/devus/profiles/devus-vanilla',
         ramMb: 4096,
         javaPath: '/usr/lib/jvm/temurin-21/bin/java',
         jvmArgs: '-XX:+UseG1GC',
@@ -594,7 +594,7 @@ function createSeedDatabase(): DevusDatabase {
       defaultRamMb: 4096,
       jvmPreset: 'G1GC-LowLatency',
       customJvmArgs: '-XX:+UseG1GC -XX:+UnlockExperimentalVMOptions',
-      minecraftDir: '~/.devus/minecraft',
+      minecraftDir: '~/devus/profiles',
       autoUpdates: true,
       autoIntegrityCheck: true,
       updateChannel: 'Stable',
@@ -684,12 +684,26 @@ export function loadDatabase(): DevusDatabase {
       if (!parsed.launcherSettings.installedLauncherVersion) {
         parsed.launcherSettings.installedLauncherVersion = '1.0.0';
       }
+      if (
+        !parsed.launcherSettings.minecraftDir ||
+        parsed.launcherSettings.minecraftDir === '~/.devus/minecraft'
+      ) {
+        parsed.launcherSettings.minecraftDir = '~/devus/profiles';
+      }
       const iasMod = DEFAULT_MODS.find((m) => m.id === 'mod-ias');
-      if (iasMod) {
-        for (const prof of parsed.profiles) {
-          if (!prof.mods.some((m) => m.id === 'mod-ias' || m.slug === 'in-game-account-switcher')) {
-            prof.mods.splice(2, 0, { ...iasMod, mcVersion: prof.minecraftVersion });
-          }
+      for (const prof of parsed.profiles) {
+        if (!prof.gameDir || prof.gameDir === '~/.devus/minecraft') {
+          const slug =
+            prof.name
+              .toLowerCase()
+              .replace(/[^a-z0-9_-]+/g, '-')
+              .replace(/^-+|-+$/g, '') || 'default';
+          prof.gameDir = `~/devus/profiles/${slug}`;
+        } else if (prof.gameDir.startsWith('~/.devus/instances/')) {
+          prof.gameDir = prof.gameDir.replace('~/.devus/instances/', '~/devus/profiles/');
+        }
+        if (iasMod && !prof.mods.some((m) => m.id === 'mod-ias' || m.slug === 'in-game-account-switcher')) {
+          prof.mods.splice(2, 0, { ...iasMod, mcVersion: prof.minecraftVersion });
         }
       }
       cachedDb = parsed;

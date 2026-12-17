@@ -236,7 +236,8 @@ class DevusApiClient {
 
   searchModrinthMods(
     q: string,
-    mcVersion?: string
+    mcVersion?: string,
+    sort?: 'relevance' | 'downloads' | 'follows' | 'newest' | 'updated'
   ): Promise<{
     mods: Array<{
       projectId: string;
@@ -247,25 +248,53 @@ class DevusApiClient {
       iconUrl: string;
       author: string;
       categories: string[];
+      versions?: string[];
       latestVersion: string;
     }>;
   }> {
     const params = new URLSearchParams();
     if (q.trim()) params.set('q', q.trim());
     if (mcVersion) params.set('mcVersion', mcVersion);
+    if (sort) params.set('sort', sort);
     return this.request(`/api/v1/mods/modrinth/search?${params.toString()}`);
   }
 
   installModrinthMod(payload: {
-    profileId: string;
-    projectId: string;
-    slug: string;
-    title: string;
-    description: string;
+    profileId?: string;
+    profileIds?: string[];
+    projectId?: string;
+    slug?: string;
+    title?: string;
+    description?: string;
     iconUrl?: string;
     author?: string;
-  }): Promise<{ profile: ClientProfile; profiles: ClientProfile[] }> {
+  }): Promise<{
+    profile: ClientProfile;
+    profiles: ClientProfile[];
+    installedProfileCount?: number;
+    addedDependencies?: string[];
+  }> {
     return this.request('/api/v1/mods/modrinth/install', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  installCustomMods(payload: {
+    profileId?: string;
+    profileIds?: string[];
+    mods: Array<{
+      name: string;
+      slug?: string;
+      fileName?: string;
+      version?: string;
+      description?: string;
+      sha256?: string;
+      sizeMb?: number;
+      downloadUrl?: string;
+    }>;
+  }): Promise<{ profile: ClientProfile; profiles: ClientProfile[] }> {
+    return this.request('/api/v1/mods/custom', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

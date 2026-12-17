@@ -32,7 +32,7 @@
         "cos-wings-crystal-seraph"
       ],
       "createdAt": "2026-11-15T10:00:00Z",
-      "lastLoginAt": "2026-12-17T12:19:42.434Z"
+      "lastLoginAt": "2026-12-17T18:22:27.850Z"
     },
     {
       "id": "acc-ms-player",
@@ -114,9 +114,10 @@
         "cos-wings-crystal-seraph"
       ],
       "syncRevision": 1,
-      "lastSyncedAt": "2026-12-17T12:19:42.434Z",
+      "lastSyncedAt": "2026-12-17T18:22:27.850Z",
       "boundDeviceIds": [
-        "devus-desktop-primary"
+        "devus-desktop-primary",
+        "smoke-test"
       ]
     },
     "069a79f444e94726a5befca90e38aaf5": {
@@ -378,7 +379,7 @@
       "accountId": "acc-devus-owner",
       "minecraftVersion": "1.21.4",
       "fabricLoaderVersion": "0.16.10",
-      "gameDir": "~/.devus/instances/devus-pvp",
+      "gameDir": "~/devus/profiles/devus-pvp",
       "ramMb": 4096,
       "javaPath": "/usr/lib/jvm/temurin-21/bin/java",
       "jvmArgs": "-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200",
@@ -517,7 +518,7 @@
       "accountId": "acc-devus-owner",
       "minecraftVersion": "1.21.5",
       "fabricLoaderVersion": "0.16.12",
-      "gameDir": "~/.devus/instances/devus-survival",
+      "gameDir": "~/devus/profiles/devus-survival",
       "ramMb": 6144,
       "javaPath": "/usr/lib/jvm/temurin-21/bin/java",
       "jvmArgs": "-XX:+UseZGC -XX:+ZGenerational",
@@ -633,7 +634,7 @@
       "accountId": "acc-devus-owner",
       "minecraftVersion": "26.1",
       "fabricLoaderVersion": "0.18.0",
-      "gameDir": "~/.devus/instances/devus-perf",
+      "gameDir": "~/devus/profiles/devus-perf",
       "ramMb": 8192,
       "javaPath": "/usr/lib/jvm/temurin-25/bin/java",
       "jvmArgs": "-XX:+UseG1GC -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40",
@@ -735,7 +736,7 @@
       "accountId": "acc-ms-player",
       "minecraftVersion": "1.21.4",
       "fabricLoaderVersion": "0.16.10",
-      "gameDir": "~/.devus/instances/devus-vanilla",
+      "gameDir": "~/devus/profiles/devus-vanilla",
       "ramMb": 4096,
       "javaPath": "/usr/lib/jvm/temurin-21/bin/java",
       "jvmArgs": "-XX:+UseG1GC",
@@ -3393,6 +3394,36 @@
   ],
   "notifications": [
     {
+      "id": "notif-1797531747850",
+      "type": "cosmetic",
+      "titlePl": "Zalogowano: PolskiSzefDev",
+      "titleEn": "Signed in: PolskiSzefDev",
+      "messagePl": "Zsynchronizowano 6 kosmetyków przypisanych do UUID 8667ba71... (smoke-test).",
+      "messageEn": "Synced 6 cosmetics bound to UUID 8667ba71... (smoke-test).",
+      "createdAt": "2026-12-17T18:22:27.850Z",
+      "read": false
+    },
+    {
+      "id": "notif-1797531478723",
+      "type": "cosmetic",
+      "titlePl": "Zalogowano: PolskiSzefDev",
+      "titleEn": "Signed in: PolskiSzefDev",
+      "messagePl": "Zsynchronizowano 6 kosmetyków przypisanych do UUID 8667ba71... (devus-desktop-primary).",
+      "messageEn": "Synced 6 cosmetics bound to UUID 8667ba71... (devus-desktop-primary).",
+      "createdAt": "2026-12-17T18:17:58.723Z",
+      "read": false
+    },
+    {
+      "id": "notif-1797531471659",
+      "type": "cosmetic",
+      "titlePl": "Zalogowano: PolskiSzefDev",
+      "titleEn": "Signed in: PolskiSzefDev",
+      "messagePl": "Zsynchronizowano 6 kosmetyków przypisanych do UUID 8667ba71... (devus-desktop-primary).",
+      "messageEn": "Synced 6 cosmetics bound to UUID 8667ba71... (devus-desktop-primary).",
+      "createdAt": "2026-12-17T18:17:51.659Z",
+      "read": false
+    },
+    {
       "id": "notif-1797509982434",
       "type": "cosmetic",
       "titlePl": "Zalogowano: PolskiSzefDev",
@@ -3480,7 +3511,7 @@
     "defaultRamMb": 4096,
     "jvmPreset": "G1GC-LowLatency",
     "customJvmArgs": "-XX:+UseG1GC -XX:+UnlockExperimentalVMOptions",
-    "minecraftDir": "~/.devus/minecraft",
+    "minecraftDir": "~/devus/profiles",
     "autoUpdates": true,
     "autoIntegrityCheck": true,
     "updateChannel": "Stable",

@@ -1,9 +1,10 @@
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
-const { execFile, execFileSync, spawn } = require('child_process');
+const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { execFileSync, spawn } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const zlib = require('zlib');
 
 const LOCAL_URL = 'http://127.0.0.1:3000';
 const DEFAULT_GITHUB_REPO = process.env.DEVUS_GITHUB_REPO || '';
@@ -99,14 +100,26 @@ function renderFallbackErrorHtml(message, targetUrl) {
 </html>`;
 }
 
-function resolveGameDir(rawDir) {
-  if (!rawDir || typeof rawDir !== 'string') {
-    return path.join(os.homedir(), '.devus', 'minecraft');
+function resolveInstanceDir(rawDir, profileId, profileName) {
+  const baseLabel = profileName || String(profileId || 'default').replace(/^prof-/, '');
+  const safeSlug =
+    String(baseLabel || 'default')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'default';
+  const trimmed = typeof rawDir === 'string' ? rawDir.trim() : '';
+  if (
+    !trimmed ||
+    trimmed === '~/.devus/minecraft' ||
+    trimmed === '~/devus/profiles' ||
+    trimmed.startsWith('~/.devus/instances/')
+  ) {
+    return path.join(os.homedir(), 'devus', 'profiles', safeSlug);
   }
-  if (rawDir.startsWith('~/')) {
-    return path.join(os.homedir(), rawDir.slice(2));
+  if (trimmed.startsWith('~/')) {
+    return path.join(os.homedir(), trimmed.slice(2));
   }
-  return path.resolve(rawDir);
+  return path.resolve(trimmed);
 }
 
 function emitLaunchProgress(pct, stage) {
@@ -259,7 +272,7 @@ async function ensureJavaRuntime(customPath, requiredMajor) {
   const isWin = process.platform === 'win32';
   const exeName = isWin ? 'javaw.exe' : 'java';
   const cliName = isWin ? 'java.exe' : 'java';
-  const managedRoot = path.join(os.homedir(), '.devus', 'runtime', 'jre-21');
+  const managedRoot = path.join(os.homedir(), 'devus', 'runtime', 'jre-21');
 
   const candidates = [];
   if (customPath && typeof customPath === 'string' && fs.existsSync(customPath)) {
@@ -310,7 +323,7 @@ async function ensureJavaRuntime(customPath, requiredMajor) {
   const adoptOs = isWin ? 'windows' : process.platform === 'darwin' ? 'mac' : 'linux';
   const adoptArch = process.arch === 'arm64' ? 'aarch64' : 'x64';
   const ext = isWin ? 'zip' : 'tar.gz';
-  const archivePath = path.join(os.homedir(), '.devus', 'runtime', `temurin-jre-21.${ext}`);
+  const archivePath = path.join(os.homedir(), 'devus', 'runtime', `temurin-jre-21.${ext}`);
   const jreUrl = `https://api.adoptium.net/v3/binary/latest/21/ga/${adoptOs}/${adoptArch}/jre/hotspot/normal/eclipse`;
   await downloadFile(jreUrl, archivePath);
   emitLaunchProgress(14, 'Rozpakowywanie środowiska Java 21...');
@@ -471,21 +484,76 @@ function stageDevusClientMod(gameDir, mcVer, payload) {
   );
 }
 
-async function installModrinthFabricMod(slug, mcVer, modsDir) {
+function readFabricModMetaFromJar(jarPath) {
+  try {
+    const buf = fs.readFileSync(jarPath);
+    let offset = 0;
+    while (offset + 30 <= buf.length) {
+      if (buf.readUInt32LE(offset) !== 0x04034b50) break;
+      const flags = buf.readUInt16LE(offset + 6);
+      const method = buf.readUInt16LE(offset + 8);
+      const compSize = buf.readUInt32LE(offset + 18);
+      const nameLen = buf.readUInt16LE(offset + 26);
+      const extraLen = buf.readUInt16LE(offset + 28);
+      const nameStart = offset + 30;
+      const entryName = buf.toString('utf8', nameStart, nameStart + nameLen);
+      const dataStart = nameStart + nameLen + extraLen;
+      if ((flags & 0x08) !== 0) break;
+      if (entryName === 'fabric.mod.json' && compSize > 0 && dataStart + compSize <= buf.length) {
+        const rawData = buf.subarray(dataStart, dataStart + compSize);
+        const text =
+          method === 0
+            ? rawData.toString('utf8')
+            : method === 8
+            ? zlib.inflateRawSync(rawData).toString('utf8')
+            : '';
+        if (text) return JSON.parse(text);
+      }
+      offset = dataStart + compSize;
+    }
+  } catch {
+    // Ignore malformed or data-descriptor jar
+  }
+  return null;
+}
+
+async function installModrinthFabricMod(slugOrId, mcVer, modsDir, visited = new Set(), depth = 0) {
+  const key = String(slugOrId || '').trim();
+  if (!key || visited.has(key) || depth > 1) return [];
+  visited.add(key);
+
   try {
     const gv = encodeURIComponent(JSON.stringify([mcVer]));
     const ld = encodeURIComponent(JSON.stringify(['fabric']));
-    const url = `https://api.modrinth.com/v2/project/${encodeURIComponent(slug)}/version?game_versions=${gv}&loaders=${ld}`;
-    const versions = await fetchJson(url);
-    if (!Array.isArray(versions) || versions.length === 0) return null;
-    const files = versions[0].files || [];
+    let versions = await fetchJson(
+      `https://api.modrinth.com/v2/project/${encodeURIComponent(key)}/version?game_versions=${gv}&loaders=${ld}`
+    );
+    if (!Array.isArray(versions) || versions.length === 0) {
+      versions = await fetchJson(
+        `https://api.modrinth.com/v2/project/${encodeURIComponent(key)}/version?loaders=${ld}`
+      );
+    }
+    if (!Array.isArray(versions) || versions.length === 0) return [];
+    const chosen = versions[0];
+    const files = chosen.files || [];
     const primary = files.find((f) => f.primary) || files[0];
-    if (!primary || !primary.url || !primary.filename) return null;
+    if (!primary || !primary.url || !primary.filename) return [];
     const dest = path.join(modsDir, primary.filename);
     await downloadFile(primary.url, dest, primary.hashes?.sha1);
-    return primary.filename;
+    const installed = [primary.filename];
+
+    if (depth === 0 && Array.isArray(chosen.dependencies)) {
+      const reqDeps = chosen.dependencies
+        .filter((d) => d && d.dependency_type === 'required' && d.project_id)
+        .slice(0, 3);
+      for (const dep of reqDeps) {
+        const depFiles = await installModrinthFabricMod(dep.project_id, mcVer, modsDir, visited, depth + 1);
+        installed.push(...depFiles);
+      }
+    }
+    return installed;
   } catch {
-    return null;
+    return [];
   }
 }
 
@@ -603,6 +671,70 @@ if (!gotLock) {
     }
   });
 
+  ipcMain.handle('devus:open-instance-folder', async (_evt, payload) => {
+    const dir = resolveInstanceDir(payload?.gameDir, payload?.profileId, payload?.profileName);
+    fs.mkdirSync(path.join(dir, 'mods'), { recursive: true });
+    await shell.openPath(dir);
+    return { opened: true, path: dir };
+  });
+
+  ipcMain.handle('devus:pick-mod-jars', async (_evt, payload) => {
+    const dir = resolveInstanceDir(payload?.gameDir, payload?.profileId, payload?.profileName);
+    const modsDir = path.join(dir, 'mods');
+    fs.mkdirSync(modsDir, { recursive: true });
+
+    const picked = await dialog.showOpenDialog(mainWindow || undefined, {
+      title: 'Wybierz pliki modów (.jar) do instancji',
+      filters: [{ name: 'Minecraft Mods (.jar)', extensions: ['jar'] }],
+      properties: ['openFile', 'multiSelections'],
+    });
+    if (picked.canceled || !picked.filePaths || picked.filePaths.length === 0) {
+      return { canceled: true, mods: [] };
+    }
+
+    const added = [];
+    for (const srcPath of picked.filePaths) {
+      const baseName = path.basename(srcPath).replace(/[^a-zA-Z0-9._+-]/g, '-');
+      const destPath = path.join(modsDir, baseName);
+      fs.copyFileSync(srcPath, destPath);
+      const buf = fs.readFileSync(destPath);
+      const sha256 = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 12);
+      const sizeMb = Number((buf.length / (1024 * 1024)).toFixed(2)) || 0.1;
+      const meta = readFabricModMetaFromJar(destPath);
+      added.push({
+        name: (meta && typeof meta.name === 'string' && meta.name.trim()) || baseName.replace(/\.jar$/i, ''),
+        slug:
+          (meta && typeof meta.id === 'string' && meta.id.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-')) ||
+          baseName.replace(/\.jar$/i, '').toLowerCase().replace(/[^a-z0-9_-]/g, '-'),
+        fileName: baseName,
+        version: (meta && typeof meta.version === 'string' && meta.version.trim()) || '1.0.0',
+        description:
+          (meta && typeof meta.description === 'string' && meta.description.trim()) ||
+          `Lokalny mod .jar dodany do instancji (${baseName}).`,
+        sha256,
+        sizeMb,
+      });
+    }
+    return { canceled: false, mods: added, modsDir };
+  });
+
+  ipcMain.handle('devus:remove-mod-jar', async (_evt, payload) => {
+    const dir = resolveInstanceDir(payload?.gameDir, payload?.profileId, payload?.profileName);
+    const fileName = payload?.fileName ? path.basename(String(payload.fileName)) : '';
+    if (!fileName) return { removed: false };
+    const modsDir = path.join(dir, 'mods');
+    for (const candidate of [path.join(modsDir, fileName), path.join(modsDir, `${fileName}.disabled`)]) {
+      if (fs.existsSync(candidate)) {
+        try {
+          fs.unlinkSync(candidate);
+        } catch {
+          // Ignore file delete error
+        }
+      }
+    }
+    return { removed: true };
+  });
+
   ipcMain.handle('devus:launch-minecraft', async (_evt, payload) => {
     try {
       const safeRam = Math.max(1024, Math.min(32768, Number(payload?.ramMb || 4096)));
@@ -610,13 +742,18 @@ if (!gotLock) {
       const requestedFabric = String(payload?.fabricLoaderVersion || '0.16.10').replace(/[^0-9.a-zA-Z_-]/g, '');
       const nick = String(payload?.minecraftNick || 'Player').replace(/[^a-zA-Z0-9_]/g, '') || 'Player';
       const uuid = String(payload?.minecraftUuid || '00000000000000000000000000000000').replace(/[^a-fA-F0-9-]/g, '');
-      const gameDir = resolveGameDir(payload?.gameDir);
-      fs.mkdirSync(gameDir, { recursive: true });
+      const gameDir = resolveInstanceDir(payload?.gameDir, payload?.profileId, payload?.profileName);
+      const profileFolderLabel = `devus/profiles/${path.basename(gameDir)}`;
 
-      emitLaunchProgress(4, 'Sprawdzanie środowiska Java...');
+      fs.mkdirSync(gameDir, { recursive: true });
+      fs.mkdirSync(path.join(gameDir, 'saves'), { recursive: true });
+      fs.mkdirSync(path.join(gameDir, 'resourcepacks'), { recursive: true });
+      fs.mkdirSync(path.join(gameDir, 'logs'), { recursive: true });
+
+      emitLaunchProgress(4, `Tworzenie ${profileFolderLabel}/ i sprawdzanie Java...`);
       const javaBin = await ensureJavaRuntime(payload?.javaPath, 21);
 
-      emitLaunchProgress(16, `Pobieranie manifestu Minecraft (${requestedMc})...`);
+      emitLaunchProgress(16, `Pobieranie manifestu Minecraft (${requestedMc}) do ${profileFolderLabel}/...`);
       const manifest = await fetchJson('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json');
       let mcEntry = manifest.versions.find((v) => v.id === requestedMc);
       if (!mcEntry) {
@@ -732,21 +869,70 @@ if (!gotLock) {
       await runBatch(fabricLibTasks, 8, (t) => downloadFile(t.url, t.dest));
       classpathSet.add(clientJarPath);
 
-      emitLaunchProgress(82, 'Instalowanie moda Devus Client, Fabric API i In-Game Account Switcher...');
+      emitLaunchProgress(82, 'Instalowanie moda Devus Client, Fabric API, ModMenu i IAS w instancji...');
       stageDevusClientMod(gameDir, mcVer, payload);
       const installedMods = ['devus-client-1.0.0.jar'];
+      const visitedModrinth = new Set();
 
-      const requiredSlugs = new Set(['fabric-api', 'in-game-account-switcher']);
+      const requiredSlugs = new Set(['fabric-api', 'in-game-account-switcher', 'modmenu']);
       if (Array.isArray(payload?.mods)) {
         for (const m of payload.mods) {
-          if (m && m.enabled !== false && typeof m.slug === 'string' && m.slug.trim()) {
-            requiredSlugs.add(m.slug.trim());
+          if (!m) continue;
+          const safeFile = m.fileName ? path.basename(String(m.fileName)) : '';
+          if (m.enabled === false) {
+            if (safeFile) {
+              const activePath = path.join(modsDir, safeFile);
+              const disabledPath = path.join(modsDir, `${safeFile}.disabled`);
+              if (fs.existsSync(activePath)) {
+                try {
+                  fs.renameSync(activePath, disabledPath);
+                } catch {
+                  // Ignore rename failure
+                }
+              }
+            }
+            continue;
+          }
+
+          if (safeFile) {
+            const activePath = path.join(modsDir, safeFile);
+            const disabledPath = path.join(modsDir, `${safeFile}.disabled`);
+            if (fs.existsSync(disabledPath) && !fs.existsSync(activePath)) {
+              try {
+                fs.renameSync(disabledPath, activePath);
+              } catch {
+                // Ignore rename failure
+              }
+            }
+          }
+
+          if (m.downloadUrl && typeof m.downloadUrl === 'string' && m.downloadUrl.startsWith('http')) {
+            const targetName = safeFile || `${String(m.slug || 'custom-mod').replace(/[^a-zA-Z0-9._+-]/g, '-')}.jar`;
+            try {
+              await downloadFile(m.downloadUrl, path.join(modsDir, targetName));
+              installedMods.push(targetName);
+              continue;
+            } catch {
+              // Fall back to Modrinth slug lookup below if present
+            }
+          }
+
+          const lookupKey =
+            typeof m.modrinthProjectId === 'string' && m.modrinthProjectId.trim()
+              ? m.modrinthProjectId.trim()
+              : typeof m.slug === 'string'
+              ? m.slug.trim()
+              : '';
+          if (lookupKey && lookupKey !== 'devus-client-core') {
+            requiredSlugs.add(lookupKey);
           }
         }
       }
       for (const slug of requiredSlugs) {
-        const fname = await installModrinthFabricMod(slug, mcVer, modsDir);
-        if (fname) installedMods.push(fname);
+        const fnames = await installModrinthFabricMod(slug, mcVer, modsDir, visitedModrinth, 0);
+        for (const fn of fnames) {
+          if (!installedMods.includes(fn)) installedMods.push(fn);
+        }
       }
 
       emitLaunchProgress(94, `Uruchamianie Minecraft ${mcVer} z modem Devus Client...`);
@@ -832,7 +1018,10 @@ if (!gotLock) {
       });
 
       if (launchOutcome.launched) {
-        emitLaunchProgress(100, `Minecraft ${mcVer} uruchomiony!`);
+        emitLaunchProgress(100, `Minecraft ${mcVer} uruchomiony z ${profileFolderLabel}/!`);
+        if (payload?.minimizeOnLaunch && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.minimize();
+        }
       }
       return launchOutcome;
     } catch (err) {

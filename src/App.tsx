@@ -58,23 +58,12 @@ function DevusShell() {
     );
   }
 
-  const isDesktopApp =
-    typeof window !== 'undefined' &&
-    Boolean((window as unknown as { devusDesktop?: { isDesktopApp?: boolean } }).devusDesktop?.isDesktopApp);
-
-  const navApps: Array<{ id: EcosystemApp; label: string }> =
-    standaloneLauncherMode || isDesktopApp
-      ? [
-          { id: 'launcher', label: t('ecosystemLauncher') },
-          { id: 'studio', label: t('ecosystemStudio') },
-          { id: 'admin', label: t('ecosystemAdmin') },
-        ]
-      : [
-          { id: 'launcher', label: t('ecosystemLauncher') },
-          { id: 'client', label: t('ecosystemClient') },
-          { id: 'studio', label: t('ecosystemStudio') },
-          { id: 'admin', label: t('ecosystemAdmin') },
-        ];
+  const navApps: Array<{ id: EcosystemApp; label: string }> = [
+    { id: 'launcher', label: t('ecosystemLauncher') },
+    { id: 'client', label: t('ecosystemClient') },
+    { id: 'studio', label: t('ecosystemStudio') },
+    { id: 'admin', label: t('ecosystemAdmin') },
+  ];
 
   return (
     <div className="h-screen flex flex-col bg-[#07070b] text-zinc-100 overflow-hidden">

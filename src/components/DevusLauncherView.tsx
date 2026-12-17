@@ -10,9 +10,11 @@ import {
   Heart,
   Home,
   Layers,
+  Link as LinkIcon,
   MonitorDown,
   Newspaper,
   Package,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -21,11 +23,13 @@ import {
   Sparkles,
   Terminal,
   Trash2,
+  Upload,
   Wrench,
   X,
 } from 'lucide-react';
 import { useDevusEcosystem } from '../context/DevusEcosystemContext';
 import { devusApi } from '../services/devusApi';
+import { DEFAULT_MODS } from '../shared/catalog';
 import type { ClientProfile, CosmeticCategory, CosmeticItem, MinecraftVersionRecord } from '../shared/types';
 import { playDevusUiSound } from '../utils/uiSounds';
 import { MinecraftCharacter3D, type CharacterPose } from './MinecraftCharacter3D';
@@ -37,6 +41,8 @@ declare global {
       isDesktopApp: boolean;
       platform: string;
       launchMinecraft: (payload: {
+        profileId?: string;
+        profileName?: string;
         minecraftVersion: string;
         fabricLoaderVersion: string;
         javaPath: string;
@@ -46,16 +52,52 @@ declare global {
         minecraftNick: string;
         minecraftUuid: string;
         devusSessionToken: string | null;
-        mods?: Array<{ slug?: string; enabled?: boolean }>;
+        minimizeOnLaunch?: boolean;
+        mods?: Array<{
+          slug?: string;
+          enabled?: boolean;
+          fileName?: string;
+          downloadUrl?: string;
+          modrinthProjectId?: string;
+        }>;
         cosmetics?: Record<string, unknown>;
       }) => Promise<{
         launched: boolean;
         pid?: number;
         resolvedMcVer?: string;
+        gameDir?: string;
         modsInstalled?: string[];
         command?: string;
         error?: string;
       }>;
+      openInstanceFolder?: (payload: {
+        profileId?: string;
+        profileName?: string;
+        gameDir?: string;
+      }) => Promise<{ opened: boolean; path: string }>;
+      pickAndAddModJars?: (payload: {
+        profileId?: string;
+        profileName?: string;
+        gameDir?: string;
+      }) => Promise<{
+        canceled: boolean;
+        modsDir?: string;
+        mods: Array<{
+          name: string;
+          slug: string;
+          fileName: string;
+          version: string;
+          description: string;
+          sha256: string;
+          sizeMb: number;
+        }>;
+      }>;
+      removeModJarFile?: (payload: {
+        profileId?: string;
+        profileName?: string;
+        gameDir?: string;
+        fileName: string;
+      }) => Promise<{ removed: boolean }>;
       checkGithubUpdate: (repo?: string) => Promise<{ updateAvailable: boolean; latestVersion?: string }>;
       onLaunchProgress?: (callback: (data: { pct: number; stage: string }) => void) => () => void;
     };
@@ -100,6 +142,7 @@ export const DevusLauncherView: React.FC = () => {
     saveProfile,
     deleteProfile,
     installModrinthMod,
+    installCustomMods,
     updateLauncherSettings,
     runVersionAction,
   } = useDevusEcosystem();
@@ -145,20 +188,34 @@ export const DevusLauncherView: React.FC = () => {
   const [cosPose, setCosPose] = useState<CharacterPose>('showcase');
   const [syncingDevice, setSyncingDevice] = useState(false);
 
-  // Profile editor state
+  // Profile editor state (create & edit custom profiles)
   const [newProfileOpen, setNewProfileOpen] = useState(false);
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
   const [newProfName, setNewProfName] = useState('');
+  const [newProfFolderSlug, setNewProfFolderSlug] = useState('');
   const [newProfKind, setNewProfKind] = useState<ClientProfile['kind']>('Custom');
   const [newProfVersion, setNewProfVersion] = useState('1.21.4');
+  const [customMcVersionInput, setCustomMcVersionInput] = useState('');
+  const [newProfFabricLoader, setNewProfFabricLoader] = useState('0.16.10');
   const [newProfRam, setNewProfRam] = useState(4096);
+  const [newProfJvmArgs, setNewProfJvmArgs] = useState('-XX:+UseG1GC -XX:+ParallelRefProcEnabled');
+  const [newProfStarterPack, setNewProfStarterPack] = useState<'core' | 'clean' | 'copy'>('core');
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const modFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Repo architecture modal
   const [showRepoModal, setShowRepoModal] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
+  // Custom mod URL / Modrinth link & multi-instance target state
+  const [customUrlOpen, setCustomUrlOpen] = useState(false);
+  const [customModInput, setCustomModInput] = useState('');
+  const [customModName, setCustomModName] = useState('');
+  const [targetModProfileIds, setTargetModProfileIds] = useState<string[]>([]);
+
   // Modrinth browser state
   const [modrinthQuery, setModrinthQuery] = useState('');
+  const [modrinthSort, setModrinthSort] = useState<'relevance' | 'downloads' | 'newest' | 'updated'>('downloads');
   const [modrinthResults, setModrinthResults] = useState<
     Array<{
       projectId: string;
@@ -169,6 +226,7 @@ export const DevusLauncherView: React.FC = () => {
       iconUrl: string;
       author: string;
       categories: string[];
+      versions?: string[];
       latestVersion: string;
     }>
   >([]);
@@ -178,14 +236,21 @@ export const DevusLauncherView: React.FC = () => {
 
   const notify = (msg: string) => {
     setToastMsg(msg);
-    setTimeout(() => setToastMsg((cur) => (cur === msg ? null : cur)), 3600);
+    setTimeout(() => setToastMsg((cur) => (cur === msg ? null : cur)), 4200);
   };
 
-  const runModrinthSearch = async (queryText: string) => {
+  useEffect(() => {
+    if (activeProfile && targetModProfileIds.length === 0) {
+      setTargetModProfileIds([activeProfile.id]);
+    }
+  }, [activeProfile, targetModProfileIds.length]);
+
+  const runModrinthSearch = async (queryText: string, sortOverride?: typeof modrinthSort) => {
     setModrinthLoading(true);
     setModrinthError(null);
     try {
-      const res = await devusApi.searchModrinthMods(queryText, activeProfile?.minecraftVersion);
+      const sortToUse = sortOverride || (queryText.trim() ? 'relevance' : modrinthSort);
+      const res = await devusApi.searchModrinthMods(queryText, activeProfile?.minecraftVersion, sortToUse);
       setModrinthResults(res.mods);
     } catch (err) {
       setModrinthError(err instanceof Error ? err.message : 'Modrinth search failed');
@@ -195,11 +260,11 @@ export const DevusLauncherView: React.FC = () => {
   };
 
   useEffect(() => {
-    if (tab === 'mods' && modrinthResults.length === 0 && !modrinthLoading) {
-      runModrinthSearch('');
+    if (tab === 'mods') {
+      runModrinthSearch(modrinthQuery);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
+  }, [tab, activeProfile?.minecraftVersion]);
 
   const equippedObjects = useMemo(() => {
     const eq = activeAccount?.equippedCosmetics || {};
@@ -213,8 +278,9 @@ export const DevusLauncherView: React.FC = () => {
     };
   }, [activeAccount?.equippedCosmetics, cosmetics]);
 
-  const handleLaunchGame = async () => {
-    if (!activeProfile) return;
+  const handleLaunchGame = async (targetProfile?: ClientProfile) => {
+    const profileToLaunch = targetProfile || activeProfile;
+    if (!profileToLaunch) return;
     playDevusUiSound('launch', clientSettings?.interfaceSounds ?? true);
 
     const configuredRepo = (launcherSettings?.githubRepo || '').trim();
@@ -241,29 +307,38 @@ export const DevusLauncherView: React.FC = () => {
         pct: 4,
         stage:
           lang === 'pl'
-            ? 'Przygotowywanie Minecraft, Fabric Loader i moda Devus Client...'
-            : 'Preparing Minecraft, Fabric Loader, and Devus Client mod...',
+            ? `Tworzenie ${profileToLaunch.gameDir} (Minecraft + Fabric + Devus Mod)...`
+            : `Preparing ${profileToLaunch.gameDir} (Minecraft + Fabric + Devus Mod)...`,
       });
       try {
         const res = await window.devusDesktop.launchMinecraft({
-          minecraftVersion: activeProfile.minecraftVersion,
-          fabricLoaderVersion: activeProfile.fabricLoaderVersion,
-          javaPath: activeProfile.javaPath,
-          ramMb: activeProfile.ramMb,
-          jvmArgs: activeProfile.jvmArgs,
-          gameDir: activeProfile.gameDir,
+          profileId: profileToLaunch.id,
+          profileName: profileToLaunch.name,
+          minecraftVersion: profileToLaunch.minecraftVersion,
+          fabricLoaderVersion: profileToLaunch.fabricLoaderVersion,
+          javaPath: profileToLaunch.javaPath,
+          ramMb: profileToLaunch.ramMb,
+          jvmArgs: profileToLaunch.jvmArgs,
+          gameDir: profileToLaunch.gameDir,
           minecraftNick: activeAccount?.minecraftNick || 'Player',
           minecraftUuid: activeAccount?.minecraftUuid || '00000000000000000000000000000000',
           devusSessionToken: devusApi.getToken(),
-          mods: activeProfile.mods.map((m) => ({ slug: m.slug, enabled: m.enabled })),
+          minimizeOnLaunch: launcherSettings?.minimizeOnLaunch ?? true,
+          mods: profileToLaunch.mods.map((m) => ({
+            slug: m.slug,
+            enabled: m.enabled,
+            fileName: m.fileName,
+            downloadUrl: m.downloadUrl,
+            modrinthProjectId: m.modrinthProjectId,
+          })),
           cosmetics: (cosmeticSync?.equippedCosmetics || {}) as Record<string, unknown>,
         });
         if (res.launched) {
-          const mcName = res.resolvedMcVer || activeProfile.minecraftVersion;
+          const mcName = res.resolvedMcVer || profileToLaunch.minecraftVersion;
           notify(
             lang === 'pl'
-              ? `Uruchomiono Minecraft ${mcName} z modem Devus Client & IAS (PID ${res.pid || 'Desktop'}).`
-              : `Launched Minecraft ${mcName} with Devus Client mod & IAS (PID ${res.pid || 'Desktop'}).`
+              ? `Uruchomiono Minecraft ${mcName} z folderu ${res.gameDir || profileToLaunch.gameDir} (mods/: ${(res.modsInstalled || ['devus-client-1.0.0.jar']).join(', ')}).`
+              : `Launched Minecraft ${mcName} from ${res.gameDir || profileToLaunch.gameDir} (mods/: ${(res.modsInstalled || ['devus-client-1.0.0.jar']).join(', ')}).`
           );
         } else {
           notify(
@@ -282,33 +357,13 @@ export const DevusLauncherView: React.FC = () => {
       return;
     }
 
-    const stages =
-      lang === 'pl'
-        ? [
-            'Ładowanie moda Devus Client i In-Game Account Switcher (IAS)...',
-            activeAccount
-              ? `Synchronizacja kosmetyków UUID (${activeAccount.minecraftUuid.slice(0, 8)}...)`
-              : 'Gotowość do logowania w grze przez mod IAS...',
-            `Sprawdzanie Fabric ${activeProfile.fabricLoaderVersion} & sum SHA-256...`,
-            `Uruchamianie Minecraft ${activeProfile.minecraftVersion} (${Math.round(activeProfile.ramMb / 1024)} GB RAM)...`,
-          ]
-        : [
-            'Loading Devus Client & In-Game Account Switcher (IAS) Fabric mods...',
-            activeAccount
-              ? `Syncing UUID cosmetics (${activeAccount.minecraftUuid.slice(0, 8)}...)`
-              : 'Ready for in-game login via IAS...',
-            `Verifying Fabric ${activeProfile.fabricLoaderVersion} & SHA-256...`,
-            `Launching Minecraft ${activeProfile.minecraftVersion} (${Math.round(activeProfile.ramMb / 1024)} GB RAM)...`,
-          ];
-
-    for (let i = 0; i < stages.length; i++) {
-      setLaunchProgress({ active: true, pct: (i + 1) * 25, stage: stages[i] });
-      await new Promise((r) => setTimeout(r, 340));
-    }
-
+    // In web browser preview (not Electron .exe), browsers cannot spawn local javaw.exe directly
     setLaunchProgress({ active: false, pct: 0, stage: '' });
-    setClientInGame(false);
-    setActiveApp('client');
+    notify(
+      lang === 'pl'
+        ? 'Przeglądarka nie uruchamia lokalnego procesu Java — zainstaluj Devus Launcher (.exe z GitHub Releases), aby automatycznie utworzyć folder devus/profiles/ i odpalić Minecraft.'
+        : 'Web browsers cannot spawn local javaw.exe directly — run the installed Devus Launcher (.exe from GitHub Releases) to auto-create devus/profiles/ and launch Minecraft.'
+    );
   };
 
   const handleInstallVersion = async (ver: MinecraftVersionRecord) => {
@@ -320,53 +375,245 @@ export const DevusLauncherView: React.FC = () => {
       );
       return;
     }
-    installCancelRef.current = false;
-    for (let pct = 12; pct <= 100; pct += 22) {
-      if (installCancelRef.current) {
-        setInstallJob(null);
-        notify(lang === 'pl' ? 'Anulowano pobieranie wersji.' : 'Version download cancelled.');
-        return;
-      }
-      setInstallJob({
-        versionId: ver.id,
-        pct: Math.min(pct, 100),
-        speedMbps: Number((42 + Math.random() * 18).toFixed(1)),
-        etaSec: Math.max(1, Math.round((100 - pct) / 14)),
-        cancelled: false,
-      });
-      await new Promise((r) => setTimeout(r, 260));
-    }
+    setInstallJob({
+      versionId: ver.id,
+      pct: 50,
+      speedMbps: 0,
+      etaSec: 0,
+      cancelled: false,
+    });
     await runVersionAction(ver.id, 'install');
     setInstallJob(null);
     notify(
       lang === 'pl'
-        ? `Zainstalowano Minecraft ${ver.id} + Fabric ${ver.recommendedFabric} (SHA-256 zweryfikowano).`
-        : `Installed Minecraft ${ver.id} + Fabric ${ver.recommendedFabric} (SHA-256 verified).`
+        ? `Przygotowano profil Minecraft ${ver.id} + Fabric ${ver.recommendedFabric}. Prawdziwe pliki Mojang/Fabric pobiorą się automatycznie przy starcie z aplikacji .exe.`
+        : `Registered Minecraft ${ver.id} + Fabric ${ver.recommendedFabric}. Real Mojang/Fabric files download automatically when launched from the .exe app.`
     );
   };
 
 
-  const handleCreateProfile = async (e: React.FormEvent) => {
+  const openProfileCreator = (profToEdit?: ClientProfile) => {
+    if (profToEdit) {
+      setEditingProfileId(profToEdit.id);
+      setNewProfName(profToEdit.name);
+      const rawFolder = profToEdit.gameDir.replace(/^~\/devus\/profiles\//, '');
+      setNewProfFolderSlug(rawFolder);
+      setNewProfKind(profToEdit.kind);
+      const knownVer = versions.some((v) => v.id === profToEdit.minecraftVersion);
+      setNewProfVersion(knownVer ? profToEdit.minecraftVersion : '__custom__');
+      setCustomMcVersionInput(knownVer ? '' : profToEdit.minecraftVersion);
+      setNewProfFabricLoader(profToEdit.fabricLoaderVersion || '0.16.10');
+      setNewProfRam(profToEdit.ramMb || 4096);
+      setNewProfJvmArgs(profToEdit.jvmArgs || '-XX:+UseG1GC');
+    } else {
+      setEditingProfileId(null);
+      setNewProfName('');
+      setNewProfFolderSlug('');
+      setNewProfKind('Custom');
+      setNewProfVersion('1.21.4');
+      setCustomMcVersionInput('');
+      setNewProfFabricLoader('0.16.10');
+      setNewProfRam(4096);
+      setNewProfJvmArgs(launcherSettings?.customJvmArgs || '-XX:+UseG1GC -XX:+ParallelRefProcEnabled');
+      setNewProfStarterPack('core');
+    }
+    setNewProfileOpen(true);
+  };
+
+  const handleSaveCustomProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newProfName.trim()) return;
-    const verMeta = versions.find((v) => v.id === newProfVersion);
+    const chosenMc =
+      newProfVersion === '__custom__'
+        ? customMcVersionInput.trim() || '1.21.4'
+        : newProfVersion;
+    const verMeta = versions.find((v) => v.id === chosenMc);
+    const folderSlug =
+      (newProfFolderSlug.trim() || newProfName.trim())
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'custom';
+
+    const existing = editingProfileId ? profiles.find((p) => p.id === editingProfileId) : null;
+    const starterMods = existing
+      ? existing.mods
+      : newProfStarterPack === 'copy' && activeProfile
+      ? activeProfile.mods.map((m) => ({ ...m, mcVersion: chosenMc }))
+      : newProfStarterPack === 'clean'
+      ? DEFAULT_MODS.filter((m) => m.required).map((m) => ({ ...m, mcVersion: chosenMc }))
+      : DEFAULT_MODS.filter((m) => m.required || m.slug === 'sodium' || m.slug === 'lithium').map((m) => ({
+          ...m,
+          mcVersion: chosenMc,
+        }));
+
     await saveProfile({
+      ...(existing || {}),
+      id: existing?.id,
       name: newProfName.trim(),
       kind: newProfKind,
-      minecraftVersion: newProfVersion,
-      fabricLoaderVersion: verMeta?.recommendedFabric || '0.16.10',
-      gameDir: `~/.devus/instances/${newProfName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+      minecraftVersion: chosenMc,
+      fabricLoaderVersion: newProfFabricLoader.trim() || verMeta?.recommendedFabric || '0.16.10',
+      gameDir: `~/devus/profiles/${folderSlug}`,
       ramMb: newProfRam,
-      javaPath: launcherSettings?.javaPath || '/usr/lib/jvm/temurin-21/bin/java',
-      jvmArgs: launcherSettings?.customJvmArgs || '-XX:+UseG1GC',
-      cloudSync: true,
-      mods: activeProfile?.mods || [],
-      activeModuleIds: activeProfile?.activeModuleIds || [],
-      moduleOverrides: {},
+      javaPath: existing?.javaPath || launcherSettings?.javaPath || '/usr/lib/jvm/temurin-21/bin/java',
+      jvmArgs: newProfJvmArgs.trim() || '-XX:+UseG1GC',
+      cloudSync: existing ? existing.cloudSync : true,
+      mods: starterMods,
+      activeModuleIds: existing?.activeModuleIds || activeProfile?.activeModuleIds || [],
+      moduleOverrides: existing?.moduleOverrides || {},
     });
+
     setNewProfName('');
+    setNewProfFolderSlug('');
+    setEditingProfileId(null);
     setNewProfileOpen(false);
-    notify(lang === 'pl' ? 'Utworzono nowy profil.' : 'Profile created.');
+    notify(
+      existing
+        ? lang === 'pl'
+          ? `Zapisano zmiany w profilu (${chosenMc}).`
+          : `Saved profile changes (${chosenMc}).`
+        : lang === 'pl'
+        ? `Utworzono profil w ~/devus/profiles/${folderSlug}/ (${chosenMc}).`
+        : `Created profile at ~/devus/profiles/${folderSlug}/ (${chosenMc}).`
+    );
+  };
+
+  const getEffectiveTargetIds = (): string[] => {
+    const valid = targetModProfileIds.filter((id) => profiles.some((p) => p.id === id));
+    if (valid.length > 0) return valid;
+    return activeProfile ? [activeProfile.id] : [];
+  };
+
+  const handleAddLocalJarMods = async () => {
+    if (!activeProfile) return;
+    const targetIds = getEffectiveTargetIds();
+    const targetProfiles = profiles.filter((p) => targetIds.includes(p.id));
+    if (targetProfiles.length === 0) return;
+
+    if (window.devusDesktop?.pickAndAddModJars) {
+      const picked = await window.devusDesktop.pickAndAddModJars({
+        profileId: activeProfile.id,
+        profileName: activeProfile.name,
+        gameDir: activeProfile.gameDir,
+      });
+      if (picked.canceled || picked.mods.length === 0) return;
+      await installCustomMods({
+        profileIds: [activeProfile.id],
+        mods: picked.mods,
+      });
+      notify(
+        lang === 'pl'
+          ? `Skopiowano ${picked.mods.length} plik(ów) .jar do folderu mods/ instancji ${activeProfile.name}.`
+          : `Copied ${picked.mods.length} .jar file(s) into ${activeProfile.name} mods/ folder.`
+      );
+      return;
+    }
+
+    modFileInputRef.current?.click();
+  };
+
+  const handleWebModFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0 || !activeProfile) return;
+    const targetIds = getEffectiveTargetIds();
+    const parsedMods: Array<{
+      name: string;
+      slug: string;
+      fileName: string;
+      version: string;
+      description: string;
+      sha256: string;
+      sizeMb: number;
+    }> = [];
+
+    for (const file of files) {
+      const buf = await file.arrayBuffer();
+      let sha = 'local-jar';
+      try {
+        const digest = await crypto.subtle.digest('SHA-256', buf);
+        sha = Array.from(new Uint8Array(digest))
+          .slice(0, 6)
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+      } catch {
+        // Ignore crypto fallback
+      }
+      const cleanBase = file.name.replace(/\.jar$/i, '');
+      parsedMods.push({
+        name: cleanBase,
+        slug: cleanBase.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'custom-mod',
+        fileName: file.name,
+        version: '1.0.0',
+        description: `Dodany plik .jar: ${file.name}`,
+        sha256: sha,
+        sizeMb: Number((file.size / (1024 * 1024)).toFixed(2)) || 0.1,
+      });
+    }
+
+    await installCustomMods({
+      profileIds: targetIds,
+      mods: parsedMods,
+    });
+    notify(
+      lang === 'pl'
+        ? `Dodano ${parsedMods.length} mod(ów) .jar do ${targetIds.length} instancji.`
+        : `Added ${parsedMods.length} .jar mod(s) to ${targetIds.length} instance(s).`
+    );
+    e.target.value = '';
+  };
+
+  const handleInstallCustomOrModrinthUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = customModInput.trim();
+    if (!raw || !activeProfile) return;
+    const targetIds = getEffectiveTargetIds();
+
+    try {
+      // Detect direct .jar URL vs Modrinth URL / slug
+      if (/\.jar(\?.*)?$/i.test(raw) && /^https?:\/\//i.test(raw)) {
+        const urlObj = new URL(raw);
+        const fileName = decodeURIComponent(urlObj.pathname.split('/').pop() || 'custom-mod.jar');
+        const cleanBase = (customModName.trim() || fileName.replace(/\.jar$/i, '')).slice(0, 64);
+        await installCustomMods({
+          profileIds: targetIds,
+          mods: [
+            {
+              name: cleanBase,
+              slug: cleanBase.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'custom-mod',
+              fileName,
+              version: 'URL',
+              description: `Pobierany automatycznie przy starcie z ${urlObj.hostname}`,
+              downloadUrl: raw,
+            },
+          ],
+        });
+        notify(
+          lang === 'pl'
+            ? `Dodano mod ${cleanBase} (.jar URL) do ${targetIds.length} instancji.`
+            : `Added ${cleanBase} (.jar URL) to ${targetIds.length} instance(s).`
+        );
+      } else {
+        const res = await installModrinthMod({
+          profileIds: targetIds,
+          slug: raw,
+          title: customModName.trim() || undefined,
+        });
+        const depNote =
+          res.addedDependencies && res.addedDependencies.length > 0
+            ? ` (+ ${res.addedDependencies.join(', ')})`
+            : '';
+        notify(
+          lang === 'pl'
+            ? `Zainstalowano z Modrinth do ${res.installedProfileCount || targetIds.length} instancji${depNote}.`
+            : `Installed from Modrinth into ${res.installedProfileCount || targetIds.length} instance(s)${depNote}.`
+        );
+      }
+      setCustomModInput('');
+      setCustomModName('');
+      setCustomUrlOpen(false);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Nie udało się dodać moda.');
+    }
   };
 
   const handleExportProfile = (prof: ClientProfile) => {
@@ -521,7 +768,7 @@ export const DevusLauncherView: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                     <select
                       aria-label={t('activeProfile')}
                       value={activeProfile?.id || ''}
@@ -535,13 +782,44 @@ export const DevusLauncherView: React.FC = () => {
                       ))}
                     </select>
                     <button
-                      onClick={handleLaunchGame}
+                      onClick={() => {
+                        openProfileCreator();
+                        setTab('play');
+                      }}
+                      title={lang === 'pl' ? 'Utwórz własny profil gry' : 'Create custom profile'}
+                      className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900/95 hover:border-violet-500 px-3 py-2.5 text-xs font-medium text-zinc-200 whitespace-nowrap"
+                    >
+                      <Plus className="w-4 h-4 text-violet-400" />
+                      <span>{lang === 'pl' ? 'Nowy profil' : 'New Profile'}</span>
+                    </button>
+                    <button
+                      onClick={() => handleLaunchGame()}
                       disabled={launchProgress.active}
                       className="flex items-center gap-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-60 px-6 py-2.5 text-sm font-semibold text-white transition-colors whitespace-nowrap"
                     >
                       <Play className="w-4 h-4 fill-current" />
                       <span>{launchProgress.active ? t('launching') : t('launchGame')}</span>
                     </button>
+                    {window.devusDesktop?.openInstanceFolder && activeProfile && (
+                      <button
+                        onClick={() =>
+                          window.devusDesktop?.openInstanceFolder?.({
+                            profileId: activeProfile.id,
+                            profileName: activeProfile.name,
+                            gameDir: activeProfile.gameDir,
+                          })
+                        }
+                        title={
+                          lang === 'pl'
+                            ? 'Otwórz folder devus/profiles/ (Minecraft, mods/, saves/)'
+                            : 'Open devus/profiles/ folder (Minecraft, mods/, saves/)'
+                        }
+                        className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900/95 hover:border-violet-500 px-3 py-2.5 text-xs font-medium text-zinc-200 whitespace-nowrap"
+                      >
+                        <FolderOpen className="w-4 h-4 text-violet-400" />
+                        <span>{lang === 'pl' ? 'Folder profilu' : 'Profile Folder'}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -836,7 +1114,14 @@ export const DevusLauncherView: React.FC = () => {
                   {t('importProfile')}
                 </button>
                 <button
-                  onClick={() => setNewProfileOpen((v) => !v)}
+                  onClick={() => {
+                    if (newProfileOpen) {
+                      setNewProfileOpen(false);
+                      setEditingProfileId(null);
+                    } else {
+                      openProfileCreator();
+                    }
+                  }}
                   className="flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-sm font-semibold whitespace-nowrap"
                 >
                   <Plus className="w-4 h-4" />
@@ -847,70 +1132,195 @@ export const DevusLauncherView: React.FC = () => {
 
             {newProfileOpen && (
               <form
-                onSubmit={handleCreateProfile}
-                className="rounded-xl border border-violet-500/40 bg-white dark:bg-[#0e0e16] p-5 grid grid-cols-1 md:grid-cols-4 gap-4 items-end"
+                onSubmit={handleSaveCustomProfile}
+                className="rounded-xl border border-violet-500/40 bg-white dark:bg-[#0e0e16] p-5 space-y-4"
               >
-                <div>
-                  <label className="block text-xs text-zinc-400 mb-1">
-                    {lang === 'pl' ? 'Nazwa profilu' : 'Profile name'}
-                  </label>
-                  <input
-                    required
-                    value={newProfName}
-                    onChange={(e) => setNewProfName(e.target.value)}
-                    placeholder="np. Devus Crystal PvP"
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-zinc-400 mb-1">Typ</label>
-                  <select
-                    value={newProfKind}
-                    onChange={(e) => setNewProfKind(e.target.value as ClientProfile['kind'])}
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+                <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
+                  <div>
+                    <h2 className="text-base font-bold text-white">
+                      {editingProfileId
+                        ? lang === 'pl'
+                          ? 'Edycja własnego profilu'
+                          : 'Edit Custom Profile'
+                        : lang === 'pl'
+                        ? 'Kreator własnego profilu (instancja w devus/profiles/)'
+                        : 'Custom Profile Creator (devus/profiles/ instance)'}
+                    </h2>
+                    <p className="text-xs text-zinc-400">
+                      {lang === 'pl'
+                        ? 'Ustaw dowolną nazwę folderu, wersję Minecraft, Fabric Loader, RAM oraz startowy zestaw modów.'
+                        : 'Customize folder name, Minecraft version, Fabric Loader, RAM, and starter mod preset.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewProfileOpen(false);
+                      setEditingProfileId(null);
+                    }}
+                    className="text-zinc-400 hover:text-white"
                   >
-                    <option value="PvP">PvP</option>
-                    <option value="Survival">Survival</option>
-                    <option value="Vanilla">Vanilla</option>
-                    <option value="Performance">Performance</option>
-                    <option value="Custom">Custom</option>
-                  </select>
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
-                <div>
-                  <label className="block text-xs text-zinc-400 mb-1">Minecraft</label>
-                  <select
-                    value={newProfVersion}
-                    onChange={(e) => setNewProfVersion(e.target.value)}
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
-                  >
-                    {versions
-                      .filter((v) => v.devusBuildReady)
-                      .map((v) => (
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs text-zinc-400 mb-1">
+                      {lang === 'pl' ? 'Nazwa profilu' : 'Profile name'}
+                    </label>
+                    <input
+                      required
+                      value={newProfName}
+                      onChange={(e) => setNewProfName(e.target.value)}
+                      placeholder="np. Moja Paczka Survival"
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-zinc-400 mb-1">
+                      {lang === 'pl' ? 'Folder w ~/devus/profiles/' : 'Folder in ~/devus/profiles/'}
+                    </label>
+                    <input
+                      value={newProfFolderSlug}
+                      onChange={(e) => setNewProfFolderSlug(e.target.value)}
+                      placeholder={
+                        newProfName.trim()
+                          ? newProfName.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+                          : 'moja-paczka'
+                      }
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm font-mono text-violet-300"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-zinc-400 mb-1">Typ</label>
+                    <select
+                      value={newProfKind}
+                      onChange={(e) => setNewProfKind(e.target.value as ClientProfile['kind'])}
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+                    >
+                      <option value="Custom">Custom</option>
+                      <option value="PvP">PvP</option>
+                      <option value="Survival">Survival</option>
+                      <option value="Vanilla">Vanilla</option>
+                      <option value="Performance">Performance</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                  <div>
+                    <label className="block text-xs text-zinc-400 mb-1">Minecraft</label>
+                    <select
+                      value={newProfVersion}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setNewProfVersion(val);
+                        const found = versions.find((v) => v.id === val);
+                        if (found) setNewProfFabricLoader(found.recommendedFabric);
+                      }}
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+                    >
+                      {versions.map((v) => (
                         <option key={v.id} value={v.id}>
                           {v.id} (Fabric {v.recommendedFabric})
                         </option>
                       ))}
-                  </select>
-                </div>
-                <div className="flex items-center gap-2">
-                  <div className="flex-1">
+                      <option value="__custom__">
+                        {lang === 'pl' ? 'Wpisz inną wersję (np. 1.20.1)...' : 'Enter custom MC version...'}
+                      </option>
+                    </select>
+                    {newProfVersion === '__custom__' && (
+                      <input
+                        required
+                        value={customMcVersionInput}
+                        onChange={(e) => setCustomMcVersionInput(e.target.value)}
+                        placeholder="np. 1.20.1"
+                        className="mt-2 w-full rounded-lg border border-violet-500/50 bg-zinc-900 px-3 py-1.5 text-xs font-mono text-white"
+                      />
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-xs text-zinc-400 mb-1">Fabric Loader</label>
+                    <input
+                      value={newProfFabricLoader}
+                      onChange={(e) => setNewProfFabricLoader(e.target.value)}
+                      placeholder="0.16.10"
+                      className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm font-mono text-white"
+                    />
+                  </div>
+                  <div>
                     <label className="block text-xs text-zinc-400 mb-1">RAM (MB)</label>
                     <input
                       type="number"
-                      min={2048}
-                      max={16384}
+                      min={1024}
+                      max={32768}
                       step={512}
                       value={newProfRam}
                       onChange={(e) => setNewProfRam(Number(e.target.value))}
                       className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white font-mono"
                     />
                   </div>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-sm font-semibold"
-                  >
-                    {t('save')}
-                  </button>
+                  {!editingProfileId ? (
+                    <div>
+                      <label className="block text-xs text-zinc-400 mb-1">
+                        {lang === 'pl' ? 'Startowe mody' : 'Starter mods'}
+                      </label>
+                      <select
+                        value={newProfStarterPack}
+                        onChange={(e) => setNewProfStarterPack(e.target.value as 'core' | 'clean' | 'copy')}
+                        className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+                      >
+                        <option value="core">
+                          {lang === 'pl' ? 'Devus Core + Sodium + Lithium' : 'Devus Core + Sodium + Lithium'}
+                        </option>
+                        <option value="clean">
+                          {lang === 'pl' ? 'Czysty Fabric + Devus Mod' : 'Clean Fabric + Devus Mod'}
+                        </option>
+                        <option value="copy">
+                          {lang === 'pl' ? 'Kopiuj z aktywnego profilu' : 'Copy from active profile'}
+                        </option>
+                      </select>
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="block text-xs text-zinc-400 mb-1">JVM Args</label>
+                      <input
+                        value={newProfJvmArgs}
+                        onChange={(e) => setNewProfJvmArgs(e.target.value)}
+                        className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-mono text-white"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-zinc-800/80">
+                  <span className="text-xs font-mono text-zinc-400">
+                    Folder: ~/devus/profiles/
+                    {(newProfFolderSlug.trim() || newProfName.trim())
+                      .toLowerCase()
+                      .replace(/[^a-z0-9_-]+/g, '-')
+                      .replace(/^-+|-+$/g, '') || 'custom'}
+                    /
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewProfileOpen(false);
+                        setEditingProfileId(null);
+                      }}
+                      className="px-3.5 py-2 rounded-lg border border-zinc-700 text-xs font-medium text-zinc-300 hover:text-white"
+                    >
+                      {t('cancel')}
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-5 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-sm font-semibold"
+                    >
+                      {editingProfileId ? t('save') : lang === 'pl' ? 'Utwórz profil' : 'Create Profile'}
+                    </button>
+                  </div>
                 </div>
               </form>
             )}
@@ -928,24 +1338,25 @@ export const DevusLauncherView: React.FC = () => {
                     }`}
                   >
                     <div className="flex items-start justify-between gap-4">
-                      <div>
+                      <div className="min-w-0">
                         <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                          {prof.kind} · {prof.cloudSync ? 'Cloud Sync ON' : 'Local Only'}
+                          {prof.kind} · {prof.mods.filter((m) => m.enabled).length}/{prof.mods.length}{' '}
+                          {lang === 'pl' ? 'modów' : 'mods'} · {prof.cloudSync ? 'Cloud Sync ON' : 'Local Only'}
                         </p>
-                        <h3 className="mt-1 text-lg font-semibold">{prof.name}</h3>
+                        <h3 className="mt-1 text-lg font-semibold truncate">{prof.name}</h3>
                         <p className="mt-1 text-xs font-mono text-zinc-400">
                           MC {prof.minecraftVersion} · Fabric {prof.fabricLoaderVersion} ·{' '}
                           {Math.round(prof.ramMb / 1024)} GB RAM
                         </p>
-                        <p className="mt-1 text-xs font-mono text-zinc-500 flex items-center gap-1.5">
-                          <FolderOpen className="w-3.5 h-3.5" />
-                          <span>{prof.gameDir}</span>
+                        <p className="mt-1 text-xs font-mono text-zinc-500 flex items-center gap-1.5 truncate">
+                          <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{prof.gameDir}</span>
                         </p>
                       </div>
                       <button
                         onClick={() => {
                           setActiveProfileId(prof.id);
-                          handleLaunchGame();
+                          handleLaunchGame(prof);
                         }}
                         className="flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-sm font-semibold shrink-0"
                       >
@@ -955,18 +1366,38 @@ export const DevusLauncherView: React.FC = () => {
                     </div>
 
                     <div className="mt-4 pt-4 border-t border-zinc-200 dark:border-zinc-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-3">
+                      <div className="flex flex-wrap items-center gap-3">
                         <button
                           onClick={() => setActiveProfileId(prof.id)}
                           className={`font-medium ${isSelected ? 'text-violet-400' : 'text-zinc-400 hover:text-zinc-200'}`}
                         >
                           {isSelected
                             ? lang === 'pl'
-                              ? 'Aktywny profil'
-                              : 'Active profile'
+                              ? 'Aktywny'
+                              : 'Active'
                             : lang === 'pl'
                             ? 'Wybierz'
                             : 'Select'}
+                        </button>
+                        <button
+                          onClick={() => {
+                            setActiveProfileId(prof.id);
+                            setTargetModProfileIds([prof.id]);
+                            setTab('mods');
+                          }}
+                          className="text-violet-300 hover:text-violet-200 font-medium flex items-center gap-1"
+                        >
+                          <Package className="w-3.5 h-3.5" />
+                          <span>
+                            {lang === 'pl' ? `Mody (${prof.mods.length})` : `Mods (${prof.mods.length})`}
+                          </span>
+                        </button>
+                        <button
+                          onClick={() => openProfileCreator(prof)}
+                          className="text-zinc-400 hover:text-zinc-200 flex items-center gap-1"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>{lang === 'pl' ? 'Edytuj' : 'Edit'}</span>
                         </button>
                         <button
                           onClick={() =>
@@ -974,6 +1405,7 @@ export const DevusLauncherView: React.FC = () => {
                               ...prof,
                               id: undefined,
                               name: `${prof.name} Copy`,
+                              gameDir: `${prof.gameDir}-copy`,
                             })
                           }
                           className="text-zinc-400 hover:text-zinc-200 flex items-center gap-1"
@@ -987,12 +1419,21 @@ export const DevusLauncherView: React.FC = () => {
                         >
                           {t('exportProfile')}
                         </button>
-                        <button
-                          onClick={() => saveProfile({ ...prof, cloudSync: !prof.cloudSync })}
-                          className="text-zinc-400 hover:text-zinc-200"
-                        >
-                          {prof.cloudSync ? 'Disable Sync' : 'Enable Sync'}
-                        </button>
+                        {window.devusDesktop?.openInstanceFolder && (
+                          <button
+                            onClick={() =>
+                              window.devusDesktop?.openInstanceFolder?.({
+                                profileId: prof.id,
+                                profileName: prof.name,
+                                gameDir: prof.gameDir,
+                              })
+                            }
+                            className="text-zinc-400 hover:text-zinc-200 flex items-center gap-1"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                            <span>Folder</span>
+                          </button>
+                        )}
                       </div>
 
                       {profiles.length > 1 && (
@@ -1139,31 +1580,178 @@ export const DevusLauncherView: React.FC = () => {
         {/* ================= MODS TAB ================= */}
         {tab === 'mods' && activeProfile && (
           <div className="max-w-6xl mx-auto space-y-8">
+            <input
+              ref={modFileInputRef}
+              type="file"
+              accept=".jar"
+              multiple
+              onChange={handleWebModFilesSelected}
+              className="hidden"
+            />
+
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h1 className="text-2xl font-bold">
-                  {lang === 'pl' ? 'Zarządzanie modami Fabric & Modrinth' : 'Fabric & Modrinth Mod Manager'}
+                  {lang === 'pl' ? 'Mody dla każdej instancji & Modrinth' : 'Per-Instance & Modrinth Mod Manager'}
                 </h1>
                 <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                  {t('activeProfile')}: {activeProfile.name} ({activeProfile.minecraftVersion}) ·{' '}
-                  {activeProfile.mods.length} {lang === 'pl' ? 'modów w profilu' : 'mods in profile'}
+                  {activeProfile.name} (MC {activeProfile.minecraftVersion}) · {activeProfile.gameDir} ·{' '}
+                  {activeProfile.mods.length} {lang === 'pl' ? 'modów' : 'mods'}
                 </p>
               </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label={lang === 'pl' ? 'Wybierz instancję' : 'Select instance'}
+                  value={activeProfile.id}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setActiveProfileId(id);
+                    setTargetModProfileIds([id]);
+                  }}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-semibold text-white"
+                >
+                  {profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} (MC {p.minecraftVersion} · {p.mods.length} modów)
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={handleAddLocalJarMods}
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{lang === 'pl' ? 'Dodaj plik .jar' : 'Add .jar File'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCustomUrlOpen((v) => !v)}
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-700 hover:border-violet-500 text-xs font-semibold text-zinc-200"
+                >
+                  <LinkIcon className="w-3.5 h-3.5 text-violet-400" />
+                  <span>{lang === 'pl' ? 'Dodaj z linku / ID' : 'Add via URL / Slug'}</span>
+                </button>
+                {window.devusDesktop?.openInstanceFolder && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      window.devusDesktop?.openInstanceFolder?.({
+                        profileId: activeProfile.id,
+                        profileName: activeProfile.name,
+                        gameDir: activeProfile.gameDir,
+                      })
+                    }
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-700 hover:border-violet-500 text-xs font-semibold text-zinc-200"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-violet-400" />
+                    <span>mods/</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Target Instances Multi-Selector */}
+            <div className="rounded-xl border border-zinc-800 bg-[#0e0e16] p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-zinc-300 mr-1">
+                  {lang === 'pl' ? 'Instaluj nowe mody do instancji:' : 'Target instances for new mods:'}
+                </span>
+                {profiles.map((p) => {
+                  const checked = getEffectiveTargetIds().includes(p.id);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setTargetModProfileIds((prev) => {
+                          const cur = prev.length > 0 ? prev : [activeProfile.id];
+                          if (cur.includes(p.id)) {
+                            const next = cur.filter((id) => id !== p.id);
+                            return next.length > 0 ? next : [p.id];
+                          }
+                          return [...cur, p.id];
+                        });
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                        checked
+                          ? 'bg-violet-600/25 border-violet-500 text-violet-200'
+                          : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {p.name} ({p.minecraftVersion})
+                    </button>
+                  );
+                })}
+              </div>
               <button
-                onClick={() => runModrinthSearch(modrinthQuery)}
-                disabled={modrinthLoading}
-                className="flex items-center gap-2 px-3.5 py-2 rounded-lg border border-zinc-700 hover:border-violet-500 text-xs font-semibold text-zinc-200"
+                type="button"
+                onClick={() => {
+                  const allIds = profiles.map((p) => p.id);
+                  const allSelected = allIds.every((id) => getEffectiveTargetIds().includes(id));
+                  setTargetModProfileIds(allSelected ? [activeProfile.id] : allIds);
+                }}
+                className="text-xs font-semibold text-violet-400 hover:text-violet-300 whitespace-nowrap"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${modrinthLoading ? 'animate-spin' : ''}`} />
-                <span>{lang === 'pl' ? 'Odśwież Modrinth' : 'Refresh Modrinth'}</span>
+                {profiles.every((p) => getEffectiveTargetIds().includes(p.id))
+                  ? lang === 'pl'
+                    ? 'Tylko aktywna instancja'
+                    : 'Active instance only'
+                  : lang === 'pl'
+                  ? 'Zaznacz wszystkie instancje'
+                  : 'Select all instances'}
               </button>
             </div>
 
+            {customUrlOpen && (
+              <form
+                onSubmit={handleInstallCustomOrModrinthUrl}
+                className="rounded-xl border border-violet-500/40 bg-[#0e0e16] p-4 grid grid-cols-1 md:grid-cols-4 gap-3 items-end"
+              >
+                <div className="md:col-span-2">
+                  <label className="block text-xs text-zinc-400 mb-1">
+                    {lang === 'pl'
+                      ? 'Link Modrinth, slug moda (np. sodium) lub bezpośredni link .jar'
+                      : 'Modrinth URL, mod slug (e.g. sodium), or direct .jar URL'}
+                  </label>
+                  <input
+                    required
+                    value={customModInput}
+                    onChange={(e) => setCustomModInput(e.target.value)}
+                    placeholder="https://modrinth.com/mod/sodium lub link .jar"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">
+                    {lang === 'pl' ? 'Nazwa (opcjonalnie)' : 'Display name (optional)'}
+                  </label>
+                  <input
+                    value={customModName}
+                    onChange={(e) => setCustomModName(e.target.value)}
+                    placeholder="np. Mój Mod"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold"
+                >
+                  {lang === 'pl' ? 'Dodaj do wybranych instancji' : 'Add to Selected Instances'}
+                </button>
+              </form>
+            )}
+
             {/* Installed Profile Mods */}
             <section className="space-y-3">
-              <h2 className="text-base font-semibold">
-                {lang === 'pl' ? 'Zainstalowane mody w profilu' : 'Installed Profile Mods'}
-              </h2>
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-semibold">
+                  {lang === 'pl'
+                    ? `Mody zainstalowane w instancji: ${activeProfile.name}`
+                    : `Mods installed in ${activeProfile.name}`}
+                </h2>
+                <span className="text-xs font-mono text-zinc-500">{activeProfile.gameDir}/mods/</span>
+              </div>
               <div className="divide-y divide-zinc-200 dark:divide-zinc-800 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0e0e16]">
                 {activeProfile.mods.map((mod) => (
                   <div key={mod.id} className="p-4 flex items-center justify-between gap-4">
@@ -1188,6 +1776,11 @@ export const DevusLauncherView: React.FC = () => {
                           </span>
                           {mod.source === 'modrinth' && (
                             <span className="text-[11px] font-mono text-emerald-400">· Modrinth</span>
+                          )}
+                          {mod.source === 'custom' && (
+                            <span className="text-[11px] font-mono text-violet-400">
+                              · {mod.fileName || 'Custom .jar'}
+                            </span>
                           )}
                         </div>
                         <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400 line-clamp-1">
@@ -1217,6 +1810,14 @@ export const DevusLauncherView: React.FC = () => {
                           onClick={async () => {
                             const nextMods = activeProfile.mods.filter((m) => m.id !== mod.id);
                             await saveProfile({ ...activeProfile, mods: nextMods });
+                            if (mod.fileName && window.devusDesktop?.removeModJarFile) {
+                              await window.devusDesktop.removeModJarFile({
+                                profileId: activeProfile.id,
+                                profileName: activeProfile.name,
+                                gameDir: activeProfile.gameDir,
+                                fileName: mod.fileName,
+                              });
+                            }
                             notify(lang === 'pl' ? `Usunięto mod ${mod.name}.` : `Removed ${mod.name}.`);
                           }}
                           aria-label={`Remove ${mod.name}`}
@@ -1236,12 +1837,12 @@ export const DevusLauncherView: React.FC = () => {
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
                   <h2 className="text-lg font-bold text-white">
-                    {lang === 'pl' ? 'Dodaj mody z Modrinth (Fabric)' : 'Install Mods from Modrinth (Fabric)'}
+                    {lang === 'pl' ? 'Przeglądarka Modrinth (Fabric)' : 'Modrinth Browser (Fabric)'}
                   </h2>
                   <p className="text-xs text-zinc-400">
                     {lang === 'pl'
-                      ? `Pobieranie kompatybilnych wersji .jar oraz sum SHA-256 prosto z Modrinth API dla Minecraft ${activeProfile.minecraftVersion}.`
-                      : `Fetches compatible Fabric .jar releases and SHA-256 hashes straight from Modrinth API for Minecraft ${activeProfile.minecraftVersion}.`}
+                      ? `Pobieranie kompatybilnych wersji .jar oraz wymaganych bibliotek prosto z Modrinth dla Minecraft ${activeProfile.minecraftVersion}.`
+                      : `Fetches compatible Fabric .jar builds and required dependencies straight from Modrinth for Minecraft ${activeProfile.minecraftVersion}.`}
                   </p>
                 </div>
 
@@ -1250,14 +1851,29 @@ export const DevusLauncherView: React.FC = () => {
                     e.preventDefault();
                     runModrinthSearch(modrinthQuery);
                   }}
-                  className="flex items-center gap-2"
+                  className="flex flex-wrap items-center gap-2"
                 >
+                  <select
+                    aria-label="Sortuj wyniki Modrinth"
+                    value={modrinthSort}
+                    onChange={(e) => {
+                      const nextSort = e.target.value as typeof modrinthSort;
+                      setModrinthSort(nextSort);
+                      runModrinthSearch(modrinthQuery, nextSort);
+                    }}
+                    className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-xs text-zinc-200"
+                  >
+                    <option value="downloads">{lang === 'pl' ? 'Najpopularniejsze' : 'Most downloaded'}</option>
+                    <option value="relevance">{lang === 'pl' ? 'Trafność' : 'Relevance'}</option>
+                    <option value="updated">{lang === 'pl' ? 'Ostatnio zaktualizowane' : 'Recently updated'}</option>
+                    <option value="newest">{lang === 'pl' ? 'Najnowsze' : 'Newest'}</option>
+                  </select>
                   <div className="relative">
                     <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       value={modrinthQuery}
                       onChange={(e) => setModrinthQuery(e.target.value)}
-                      placeholder={lang === 'pl' ? 'Szukaj na Modrinth (np. modmenu)...' : 'Search Modrinth...'}
+                      placeholder={lang === 'pl' ? 'Szukaj na Modrinth (np. sodium, iris)...' : 'Search Modrinth...'}
                       className="pl-8 pr-3 py-2 w-64 rounded-lg border border-zinc-700 bg-zinc-900 text-xs text-white placeholder:text-zinc-500"
                     />
                   </div>
@@ -1274,12 +1890,16 @@ export const DevusLauncherView: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2">
                 {[
                   ['Popularne', ''],
+                  ['Sodium', 'sodium'],
+                  ['Lithium', 'lithium'],
+                  ['Iris Shaders', 'iris'],
                   ['Mod Menu', 'modmenu'],
                   ['Continuity', 'continuity'],
                   ['AppleSkin', 'appleskin'],
                   ['Entity Culling', 'entityculling'],
                   ['Zoomify', 'zoomify'],
                   ['ImmediatelyFast', 'immediatelyfast'],
+                  ['Simple Voice Chat', 'simple-voice-chat'],
                 ].map(([label, q]) => (
                   <button
                     key={label}
@@ -1303,9 +1923,13 @@ export const DevusLauncherView: React.FC = () => {
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {modrinthResults.map((hit) => {
-                  const alreadyInstalled = activeProfile.mods.some(
-                    (m) => m.slug === hit.slug || m.modrinthProjectId === hit.projectId
-                  );
+                  const targetIds = getEffectiveTargetIds();
+                  const targetProfiles = profiles.filter((p) => targetIds.includes(p.id));
+                  const alreadyInstalledInAllTargets =
+                    targetProfiles.length > 0 &&
+                    targetProfiles.every((p) =>
+                      p.mods.some((m) => m.slug === hit.slug || m.modrinthProjectId === hit.projectId)
+                    );
                   const isInstalling = installingModId === hit.projectId;
                   const dlLabel =
                     hit.downloads >= 1_000_000
@@ -1353,12 +1977,12 @@ export const DevusLauncherView: React.FC = () => {
                         </a>
                         <button
                           type="button"
-                          disabled={alreadyInstalled || isInstalling}
+                          disabled={alreadyInstalledInAllTargets || isInstalling}
                           onClick={async () => {
                             try {
                               setInstallingModId(hit.projectId);
-                              await installModrinthMod({
-                                profileId: activeProfile.id,
+                              const res = await installModrinthMod({
+                                profileIds: targetIds,
                                 projectId: hit.projectId,
                                 slug: hit.slug,
                                 title: hit.title,
@@ -1366,10 +1990,22 @@ export const DevusLauncherView: React.FC = () => {
                                 iconUrl: hit.iconUrl,
                                 author: hit.author,
                               });
+                              const depSuffix =
+                                res.addedDependencies && res.addedDependencies.length > 0
+                                  ? ` (+ ${res.addedDependencies.join(', ')})`
+                                  : '';
                               notify(
                                 lang === 'pl'
-                                  ? `Dodano mod ${hit.title} z Modrinth do profilu ${activeProfile.name}.`
-                                  : `Added ${hit.title} from Modrinth to ${activeProfile.name}.`
+                                  ? `Dodano ${hit.title} z Modrinth do ${
+                                      targetProfiles.length === 1
+                                        ? targetProfiles[0].name
+                                        : `${targetProfiles.length} instancji`
+                                    }${depSuffix}.`
+                                  : `Added ${hit.title} from Modrinth to ${
+                                      targetProfiles.length === 1
+                                        ? targetProfiles[0].name
+                                        : `${targetProfiles.length} instances`
+                                    }${depSuffix}.`
                               );
                             } catch (err) {
                               notify(err instanceof Error ? err.message : 'Failed to install Modrinth mod');
@@ -1378,12 +2014,12 @@ export const DevusLauncherView: React.FC = () => {
                             }
                           }}
                           className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                            alreadyInstalled
+                            alreadyInstalledInAllTargets
                               ? 'bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 cursor-default'
                               : 'bg-violet-600 hover:bg-violet-500 text-white'
                           }`}
                         >
-                          {alreadyInstalled ? (
+                          {alreadyInstalledInAllTargets ? (
                             <>
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               <span>{lang === 'pl' ? 'Dodany' : 'Added'}</span>
@@ -1396,6 +2032,10 @@ export const DevusLauncherView: React.FC = () => {
                                   ? lang === 'pl'
                                     ? 'Instaluję...'
                                     : 'Adding...'
+                                  : targetProfiles.length > 1
+                                  ? lang === 'pl'
+                                    ? `Dodaj (${targetProfiles.length})`
+                                    : `Add (${targetProfiles.length})`
                                   : lang === 'pl'
                                   ? 'Dodaj do profilu'
                                   : 'Add to Profile'}

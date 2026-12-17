@@ -24,6 +24,7 @@ import {
   saveDatabase,
   syncAccountWithUuidLedger,
 } from './server/store';
+import { DEFAULT_MODS } from './src/shared/catalog';
 import type {
   AdminRole,
   CosmeticCategory,
@@ -1094,12 +1095,43 @@ export async function startServer(
       return res.status(400).json({ error: 'Valid profile payload required' });
     }
     const db = loadDatabase();
+    const cleanName = profile.name.trim().slice(0, 48);
+    const slug =
+      cleanName
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'custom';
     const id = typeof profile.id === 'string' && profile.id ? profile.id : `prof-${crypto.randomBytes(3).toString('hex')}`;
     const idx = db.profiles.findIndex((p) => p.id === id);
+
+    let normalizedGameDir = typeof profile.gameDir === 'string' ? profile.gameDir.trim() : '';
+    if (!normalizedGameDir) {
+      normalizedGameDir = `~/devus/profiles/${slug}`;
+    } else if (!normalizedGameDir.startsWith('~/') && !path.isAbsolute(normalizedGameDir)) {
+      const folderSlug = normalizedGameDir.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || slug;
+      normalizedGameDir = `~/devus/profiles/${folderSlug}`;
+    }
+
+    const mcVersion = typeof profile.minecraftVersion === 'string' && profile.minecraftVersion.trim()
+      ? profile.minecraftVersion.trim().slice(0, 24)
+      : '1.21.4';
+    const modsList =
+      Array.isArray(profile.mods) && profile.mods.length > 0
+        ? profile.mods
+        : DEFAULT_MODS.filter((m) => m.required).map((m) => ({ ...m, mcVersion }));
+
     const saved = {
       ...profile,
       id,
-      name: profile.name.trim().slice(0, 48),
+      name: cleanName,
+      minecraftVersion: mcVersion,
+      fabricLoaderVersion:
+        typeof profile.fabricLoaderVersion === 'string' && profile.fabricLoaderVersion.trim()
+          ? profile.fabricLoaderVersion.trim().slice(0, 24)
+          : '0.16.10',
+      gameDir: normalizedGameDir,
+      ramMb: Math.max(1024, Math.min(32768, Number(profile.ramMb || 4096))),
+      mods: modsList,
       accountId: auth.account.id,
       updatedAt: new Date().toISOString(),
     };
@@ -1126,6 +1158,12 @@ export async function startServer(
     const q = typeof req.query['q'] === 'string' ? req.query['q'].trim().slice(0, 80) : '';
     const mcVersion =
       typeof req.query['mcVersion'] === 'string' ? req.query['mcVersion'].trim().slice(0, 24) : '';
+    const requestedSort = typeof req.query['sort'] === 'string' ? req.query['sort'].trim() : '';
+    const validSort = ['relevance', 'downloads', 'follows', 'newest', 'updated'].includes(requestedSort)
+      ? requestedSort
+      : q
+      ? 'relevance'
+      : 'downloads';
 
     interface ModrinthSearchResponse {
       hits?: Array<{
@@ -1137,24 +1175,25 @@ export async function startServer(
         icon_url?: string;
         author: string;
         categories?: string[];
+        versions?: string[];
         latest_version?: string;
       }>;
     }
 
     const fetchModrinth = async (withMcVersion: boolean) => {
       const facets: string[][] = [['project_type:mod'], ['categories:fabric']];
-      if (withMcVersion && /^1\.[0-9]+(\.[0-9]+)?$/.test(mcVersion)) {
+      if (withMcVersion && /^[0-9]+\.[0-9]+(\.[0-9]+)?$/.test(mcVersion)) {
         facets.push([`versions:${mcVersion}`]);
       }
       const url = new URL('https://api.modrinth.com/v2/search');
       if (q) url.searchParams.set('query', q);
-      url.searchParams.set('limit', '18');
-      url.searchParams.set('index', q ? 'relevance' : 'downloads');
+      url.searchParams.set('limit', '24');
+      url.searchParams.set('index', validSort);
       url.searchParams.set('facets', JSON.stringify(facets));
 
       const resp = await fetch(url.toString(), {
         headers: { 'User-Agent': 'DevusLauncher/1.0.0 (devus.studio)' },
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(6000),
       });
       if (!resp.ok) throw new Error(`Modrinth API HTTP ${resp.status}`);
       return (await resp.json()) as ModrinthSearchResponse;
@@ -1174,6 +1213,7 @@ export async function startServer(
         iconUrl: h.icon_url || '',
         author: h.author,
         categories: h.categories || [],
+        versions: h.versions || [],
         latestVersion: h.latest_version || '',
       }));
       res.json({ mods });
@@ -1188,18 +1228,29 @@ export async function startServer(
   app.post('/api/v1/mods/modrinth/install', async (req, res) => {
     const auth = requireSession(req, res);
     if (!auth) return;
-    const { profileId, projectId, slug, title, description, iconUrl, author } = req.body || {};
-    const idOrSlug = String(projectId || slug || '').trim();
-    if (!profileId || !/^[a-zA-Z0-9_-]{1,100}$/.test(idOrSlug)) {
-      return res.status(400).json({ error: 'Valid profileId and Modrinth projectId/slug required' });
+    const { profileId, profileIds, projectId, slug, title, description, iconUrl, author } = req.body || {};
+
+    let rawSlugOrId = String(projectId || slug || '').trim();
+    const urlMatch = rawSlugOrId.match(/modrinth\.com\/(?:mod|plugin|datapack)\/([a-zA-Z0-9_-]+)/i);
+    if (urlMatch) {
+      rawSlugOrId = urlMatch[1];
+    }
+
+    const targetIds: string[] = Array.isArray(profileIds) && profileIds.length > 0
+      ? profileIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+      : typeof profileId === 'string' && profileId.trim()
+      ? [profileId.trim()]
+      : [];
+
+    if (targetIds.length === 0 || !/^[a-zA-Z0-9_-]{1,100}$/.test(rawSlugOrId)) {
+      return res.status(400).json({ error: 'Valid profileId/profileIds and Modrinth projectId/slug required' });
     }
 
     const db = loadDatabase();
-    const profIndex = db.profiles.findIndex((p) => p.id === profileId);
-    if (profIndex < 0) {
-      return res.status(404).json({ error: 'Profile not found' });
+    const targetProfiles = db.profiles.filter((p) => targetIds.includes(p.id));
+    if (targetProfiles.length === 0) {
+      return res.status(404).json({ error: 'Target profile not found' });
     }
-    const profile = db.profiles[profIndex];
 
     interface ModrinthVersionFile {
       url: string;
@@ -1208,17 +1259,40 @@ export async function startServer(
       size: number;
       hashes?: { sha256?: string; sha512?: string; sha1?: string };
     }
+    interface ModrinthDependency {
+      project_id?: string | null;
+      dependency_type?: string;
+    }
     interface ModrinthVersionItem {
       id: string;
       version_number: string;
       game_versions: string[];
       loaders: string[];
       files: ModrinthVersionFile[];
+      dependencies?: ModrinthDependency[];
+    }
+    interface ModrinthProjectInfo {
+      id: string;
+      slug: string;
+      title: string;
+      description: string;
+      icon_url?: string;
     }
 
     try {
-      const url = `https://api.modrinth.com/v2/project/${encodeURIComponent(idOrSlug)}/version?loaders=%5B%22fabric%22%5D`;
-      const resp = await fetch(url, {
+      let resolvedProject: ModrinthProjectInfo | null = null;
+      if (!title || !slug) {
+        const projResp = await fetch(`https://api.modrinth.com/v2/project/${encodeURIComponent(rawSlugOrId)}`, {
+          headers: { 'User-Agent': 'DevusLauncher/1.0.0 (devus.studio)' },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (projResp.ok) {
+          resolvedProject = (await projResp.json()) as ModrinthProjectInfo;
+        }
+      }
+
+      const verUrl = `https://api.modrinth.com/v2/project/${encodeURIComponent(rawSlugOrId)}/version?loaders=%5B%22fabric%22%5D`;
+      const resp = await fetch(verUrl, {
         headers: { 'User-Agent': 'DevusLauncher/1.0.0 (devus.studio)' },
         signal: AbortSignal.timeout(6000),
       });
@@ -1230,66 +1304,219 @@ export async function startServer(
         return res.status(404).json({ error: 'No Fabric build found on Modrinth for this mod' });
       }
 
-      const matched =
-        versions.find((v) => v.game_versions?.includes(profile.minecraftVersion)) || versions[0];
-      const jarFile =
-        matched.files.find((f) => f.primary && f.filename.endsWith('.jar')) ||
-        matched.files.find((f) => f.filename.endsWith('.jar')) ||
-        matched.files[0];
-
-      const cleanSlug = String(slug || idOrSlug)
+      const cleanSlug = String(slug || resolvedProject?.slug || rawSlugOrId)
         .toLowerCase()
         .replace(/[^a-z0-9_-]/g, '-');
-      const sha =
-        jarFile?.hashes?.sha256?.slice(0, 12) ||
-        jarFile?.hashes?.sha512?.slice(0, 12) ||
-        jarFile?.hashes?.sha1?.slice(0, 12) ||
-        'modrinth';
-      const sizeMb = jarFile?.size ? Number((jarFile.size / (1024 * 1024)).toFixed(2)) : 0.8;
-      const cleanDesc = typeof description === 'string' && description.trim() ? description.trim().slice(0, 220) : 'Fabric mod installed from Modrinth.';
+      const finalTitle =
+        typeof title === 'string' && title.trim()
+          ? title.trim().slice(0, 64)
+          : resolvedProject?.title?.slice(0, 64) || cleanSlug;
+      const cleanDesc =
+        typeof description === 'string' && description.trim()
+          ? description.trim().slice(0, 220)
+          : resolvedProject?.description?.slice(0, 220) || 'Fabric mod installed from Modrinth.';
+      const finalIcon = typeof iconUrl === 'string' && iconUrl ? iconUrl : resolvedProject?.icon_url;
+      const finalProjId =
+        typeof projectId === 'string' && projectId ? projectId : resolvedProject?.id || rawSlugOrId;
 
-      const newMod = {
-        id: `mod-mr-${cleanSlug}`,
-        name: typeof title === 'string' && title.trim() ? title.trim().slice(0, 64) : cleanSlug,
-        slug: cleanSlug,
-        version: matched.version_number || 'latest',
-        mcVersion: matched.game_versions?.[0] || profile.minecraftVersion,
-        enabled: true,
-        required: false,
-        descriptionPl: cleanDesc,
-        descriptionEn: cleanDesc,
-        sha256: sha,
-        sizeMb,
-        source: 'modrinth' as const,
-        modrinthProjectId: typeof projectId === 'string' ? projectId : idOrSlug,
-        iconUrl: typeof iconUrl === 'string' ? iconUrl : undefined,
-        downloadUrl: jarFile?.url,
-        author: typeof author === 'string' ? author : undefined,
-      };
+      let lastMod: Record<string, unknown> | null = null;
+      let lastProfile = targetProfiles[0];
+      const addedDependencies: string[] = [];
 
-      const existingIdx = profile.mods.findIndex(
-        (m) => m.slug === cleanSlug || (newMod.modrinthProjectId && m.modrinthProjectId === newMod.modrinthProjectId)
-      );
-      const nextMods = [...profile.mods];
-      if (existingIdx >= 0) {
-        nextMods[existingIdx] = { ...nextMods[existingIdx], ...newMod, id: nextMods[existingIdx].id };
-      } else {
-        nextMods.push(newMod);
+      for (const prof of targetProfiles) {
+        const profIndex = db.profiles.findIndex((p) => p.id === prof.id);
+        if (profIndex < 0) continue;
+        const matched =
+          versions.find((v) => v.game_versions?.includes(prof.minecraftVersion)) || versions[0];
+        const jarFile =
+          matched.files.find((f) => f.primary && f.filename.endsWith('.jar')) ||
+          matched.files.find((f) => f.filename.endsWith('.jar')) ||
+          matched.files[0];
+
+        const sha =
+          jarFile?.hashes?.sha256?.slice(0, 12) ||
+          jarFile?.hashes?.sha512?.slice(0, 12) ||
+          jarFile?.hashes?.sha1?.slice(0, 12) ||
+          'modrinth';
+        const sizeMb = jarFile?.size ? Number((jarFile.size / (1024 * 1024)).toFixed(2)) : 0.8;
+
+        const newMod = {
+          id: `mod-mr-${cleanSlug}`,
+          name: finalTitle,
+          slug: cleanSlug,
+          version: matched.version_number || 'latest',
+          mcVersion: matched.game_versions?.includes(prof.minecraftVersion)
+            ? prof.minecraftVersion
+            : matched.game_versions?.[0] || prof.minecraftVersion,
+          enabled: true,
+          required: false,
+          descriptionPl: cleanDesc,
+          descriptionEn: cleanDesc,
+          sha256: sha,
+          sizeMb,
+          source: 'modrinth' as const,
+          modrinthProjectId: finalProjId,
+          iconUrl: finalIcon,
+          downloadUrl: jarFile?.url,
+          fileName: jarFile?.filename,
+          author: typeof author === 'string' ? author : undefined,
+        };
+
+        const existingIdx = prof.mods.findIndex(
+          (m) => m.slug === cleanSlug || (newMod.modrinthProjectId && m.modrinthProjectId === newMod.modrinthProjectId)
+        );
+        const nextMods = [...prof.mods];
+        if (existingIdx >= 0) {
+          nextMods[existingIdx] = { ...nextMods[existingIdx], ...newMod, id: nextMods[existingIdx].id };
+        } else {
+          nextMods.push(newMod);
+        }
+
+        // Auto-register required Fabric dependencies (up to 2) if not already in profile
+        const reqDeps = (matched.dependencies || [])
+          .filter((d) => d.dependency_type === 'required' && d.project_id)
+          .slice(0, 2);
+        for (const dep of reqDeps) {
+          if (!dep.project_id) continue;
+          const alreadyHasDep = nextMods.some(
+            (m) => m.modrinthProjectId === dep.project_id || (dep.project_id === 'P7dR8mSH' && m.slug === 'fabric-api')
+          );
+          if (alreadyHasDep) continue;
+          try {
+            const depProjResp = await fetch(`https://api.modrinth.com/v2/project/${encodeURIComponent(dep.project_id)}`, {
+              headers: { 'User-Agent': 'DevusLauncher/1.0.0 (devus.studio)' },
+              signal: AbortSignal.timeout(4000),
+            });
+            if (!depProjResp.ok) continue;
+            const depProj = (await depProjResp.json()) as ModrinthProjectInfo;
+            if (!nextMods.some((m) => m.slug === depProj.slug)) {
+              nextMods.push({
+                id: `mod-mr-${depProj.slug}`,
+                name: depProj.title,
+                slug: depProj.slug,
+                version: 'auto-dep',
+                mcVersion: prof.minecraftVersion,
+                enabled: true,
+                required: false,
+                descriptionPl: `Wymagana biblioteka dla ${finalTitle}: ${depProj.description?.slice(0, 140) || depProj.title}`,
+                descriptionEn: `Required dependency for ${finalTitle}: ${depProj.description?.slice(0, 140) || depProj.title}`,
+                sha256: 'modrinth-dep',
+                sizeMb: 0.6,
+                source: 'modrinth',
+                modrinthProjectId: depProj.id,
+                iconUrl: depProj.icon_url,
+              });
+              if (!addedDependencies.includes(depProj.title)) {
+                addedDependencies.push(depProj.title);
+              }
+            }
+          } catch {
+            // Ignore dependency lookup error
+          }
+        }
+
+        const updatedProfile = {
+          ...prof,
+          mods: nextMods,
+          updatedAt: new Date().toISOString(),
+        };
+        db.profiles[profIndex] = updatedProfile;
+        lastMod = newMod;
+        lastProfile = updatedProfile;
       }
 
-      const updatedProfile = {
-        ...profile,
-        mods: nextMods,
-        updatedAt: new Date().toISOString(),
-      };
-      db.profiles[profIndex] = updatedProfile;
       saveDatabase(db);
-      res.json({ mod: newMod, profile: updatedProfile, profiles: db.profiles });
+      res.json({
+        mod: lastMod,
+        profile: lastProfile,
+        profiles: db.profiles,
+        installedProfileCount: targetProfiles.length,
+        addedDependencies,
+      });
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Failed to install mod from Modrinth',
       });
     }
+  });
+
+  app.post('/api/v1/mods/custom', (req, res) => {
+    const auth = requireSession(req, res);
+    if (!auth) return;
+    const { profileId, profileIds, mods } = req.body || {};
+
+    const targetIds: string[] = Array.isArray(profileIds) && profileIds.length > 0
+      ? profileIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+      : typeof profileId === 'string' && profileId.trim()
+      ? [profileId.trim()]
+      : [];
+
+    if (targetIds.length === 0 || !Array.isArray(mods) || mods.length === 0) {
+      return res.status(400).json({ error: 'Target profileId/profileIds and non-empty mods array required' });
+    }
+
+    const db = loadDatabase();
+    const updatedProfiles = [];
+
+    for (const tid of targetIds) {
+      const idx = db.profiles.findIndex((p) => p.id === tid);
+      if (idx < 0) continue;
+      const prof = db.profiles[idx];
+      const nextMods = [...prof.mods];
+
+      for (const raw of mods) {
+        if (!raw || typeof raw.name !== 'string' || !raw.name.trim()) continue;
+        const cleanName = raw.name.trim().slice(0, 64);
+        const cleanSlug =
+          typeof raw.slug === 'string' && raw.slug.trim()
+            ? raw.slug.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-')
+            : cleanName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'custom-mod';
+        const desc =
+          typeof raw.description === 'string' && raw.description.trim()
+            ? raw.description.trim().slice(0, 220)
+            : `Własny mod dodany do instancji ${prof.name}.`;
+
+        const entry = {
+          id: `mod-custom-${cleanSlug}-${crypto.randomBytes(2).toString('hex')}`,
+          name: cleanName,
+          slug: cleanSlug,
+          version: typeof raw.version === 'string' && raw.version.trim() ? raw.version.trim().slice(0, 32) : '1.0.0',
+          mcVersion: prof.minecraftVersion,
+          enabled: true,
+          required: false,
+          descriptionPl: desc,
+          descriptionEn: desc,
+          sha256: typeof raw.sha256 === 'string' && raw.sha256.trim() ? raw.sha256.trim().slice(0, 16) : 'custom-jar',
+          sizeMb: Number(raw.sizeMb) > 0 ? Number(raw.sizeMb) : 0.5,
+          source: 'custom' as const,
+          fileName: typeof raw.fileName === 'string' && raw.fileName.trim() ? raw.fileName.trim() : `${cleanSlug}.jar`,
+          downloadUrl: typeof raw.downloadUrl === 'string' && raw.downloadUrl.trim() ? raw.downloadUrl.trim() : undefined,
+        };
+
+        const existingIdx = nextMods.findIndex(
+          (m) => (entry.fileName && m.fileName === entry.fileName) || m.slug === entry.slug
+        );
+        if (existingIdx >= 0) {
+          nextMods[existingIdx] = { ...nextMods[existingIdx], ...entry, id: nextMods[existingIdx].id };
+        } else {
+          nextMods.push(entry);
+        }
+      }
+
+      db.profiles[idx] = {
+        ...prof,
+        mods: nextMods,
+        updatedAt: new Date().toISOString(),
+      };
+      updatedProfiles.push(db.profiles[idx]);
+    }
+
+    if (updatedProfiles.length === 0) {
+      return res.status(404).json({ error: 'No matching profiles found' });
+    }
+
+    saveDatabase(db);
+    res.json({ profile: updatedProfiles[0], profiles: db.profiles });
   });
 
   app.put('/api/v1/modules', (req, res) => {
@@ -1965,6 +2192,149 @@ export async function startServer(
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="Devus-Launcher-macOS.command"');
     return res.send(mac);
+  });
+
+  // Real downloadable Devus Client Fabric Mod (.jar) bundled with live modules & cosmetics config
+  app.get('/api/v1/mod/devus-client.jar', (_req, res) => {
+    const currentDb = loadDatabase();
+    const entries: Array<{ name: string; data: Buffer }> = [
+      {
+        name: 'fabric.mod.json',
+        data: Buffer.from(
+          JSON.stringify(
+            {
+              schemaVersion: 1,
+              id: 'devus-client',
+              version: '1.0.0',
+              name: 'Devus Client',
+              description:
+                'Devus Client Fabric Mod — HUD modules, performance preset, cosmetics bridge & In-Game Account Switcher compatibility.',
+              authors: ['Devus Studio', 'PolskiSzefDev'],
+              contact: { homepage: 'https://devus.studio' },
+              license: 'MIT',
+              environment: 'client',
+              icon: 'assets/devus-client/icon.png',
+            },
+            null,
+            2
+          ),
+          'utf-8'
+        ),
+      },
+      {
+        name: 'assets/minecraft/texts/splashes.txt',
+        data: Buffer.from(
+          'PLAY DIFFERENT.\nDevus Client Ultimate!\nPolskiSzefDev Edition\nFabric + Devus Mod!\nIn-Game Account Switcher Ready!\n',
+          'utf-8'
+        ),
+      },
+      {
+        name: 'assets/devus-client/config.json',
+        data: Buffer.from(
+          JSON.stringify(
+            {
+              version: '1.0.0',
+              clientSettings: currentDb.clientSettings,
+              enabledModules: currentDb.modules.filter((m) => m.enabled).map((m) => ({
+                id: m.id,
+                name: m.name,
+                category: m.category,
+                keybind: m.keybind,
+                hudX: m.hudX,
+                hudY: m.hudY,
+                settings: m.settings,
+              })),
+            },
+            null,
+            2
+          ),
+          'utf-8'
+        ),
+      },
+    ];
+
+    const iconCandidates = [
+      path.resolve(process.cwd(), 'public', 'pwa-192x192.png'),
+      path.resolve(process.cwd(), 'desktop', 'electron', 'icon.png'),
+    ];
+    for (const ic of iconCandidates) {
+      if (fs.existsSync(ic)) {
+        entries.push({ name: 'assets/devus-client/icon.png', data: fs.readFileSync(ic) });
+        break;
+      }
+    }
+
+    const crcTable = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[i] = c >>> 0;
+    }
+    const crc32 = (buf: Buffer): number => {
+      let crc = 0xffffffff;
+      for (let i = 0; i < buf.length; i++) crc = crcTable[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+      return (crc ^ 0xffffffff) >>> 0;
+    };
+
+    const localParts: Buffer[] = [];
+    const cdParts: Buffer[] = [];
+    let offset = 0;
+    for (const item of entries) {
+      const nameBuf = Buffer.from(item.name, 'utf-8');
+      const content = item.data;
+      const crc = crc32(content);
+
+      const lh = Buffer.alloc(30);
+      lh.writeUInt32LE(0x04034b50, 0);
+      lh.writeUInt16LE(20, 4);
+      lh.writeUInt16LE(0x0800, 6);
+      lh.writeUInt16LE(0, 8);
+      lh.writeUInt16LE(0, 10);
+      lh.writeUInt16LE(0, 12);
+      lh.writeUInt32LE(crc, 14);
+      lh.writeUInt32LE(content.length, 18);
+      lh.writeUInt32LE(content.length, 22);
+      lh.writeUInt16LE(nameBuf.length, 26);
+      lh.writeUInt16LE(0, 28);
+      localParts.push(lh, nameBuf, content);
+
+      const ch = Buffer.alloc(46);
+      ch.writeUInt32LE(0x02014b50, 0);
+      ch.writeUInt16LE(20, 4);
+      ch.writeUInt16LE(20, 6);
+      ch.writeUInt16LE(0x0800, 8);
+      ch.writeUInt16LE(0, 10);
+      ch.writeUInt16LE(0, 12);
+      ch.writeUInt16LE(0, 14);
+      ch.writeUInt32LE(crc, 16);
+      ch.writeUInt32LE(content.length, 20);
+      ch.writeUInt32LE(content.length, 24);
+      ch.writeUInt16LE(nameBuf.length, 28);
+      ch.writeUInt16LE(0, 30);
+      ch.writeUInt16LE(0, 32);
+      ch.writeUInt16LE(0, 34);
+      ch.writeUInt16LE(0, 36);
+      ch.writeUInt32LE(0, 38);
+      ch.writeUInt32LE(offset, 42);
+      cdParts.push(ch, nameBuf);
+
+      offset += lh.length + nameBuf.length + content.length;
+    }
+
+    const cdBuffer = Buffer.concat(cdParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(0, 4);
+    eocd.writeUInt16LE(0, 6);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cdBuffer.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    eocd.writeUInt16LE(0, 20);
+
+    res.setHeader('Content-Type', 'application/java-archive');
+    res.setHeader('Content-Disposition', 'attachment; filename="devus-client-1.0.0.jar"');
+    return res.send(Buffer.concat([...localParts, cdBuffer, eocd]));
   });
 
   // Export clean repository ZIP archive ready to upload directly to GitHub

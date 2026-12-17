@@ -144,10 +144,11 @@ export interface ModEntry {
   descriptionEn: string;
   sha256: string;
   sizeMb: number;
-  source?: 'builtin' | 'modrinth';
+  source?: 'builtin' | 'modrinth' | 'custom';
   modrinthProjectId?: string;
   iconUrl?: string;
   downloadUrl?: string;
+  fileName?: string;
   author?: string;
 }
 
