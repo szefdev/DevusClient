@@ -2,7 +2,11 @@
   "name": "devus-launcher",
   "version": "1.0.0",
   "description": "Devus Launcher — Standalone Minecraft Fabric Launcher with GitHub Auto-Updates & In-Game Account Switcher",
-  "author": "Devus Studio",
+  "homepage": "https://devus.studio",
+  "author": {
+    "name": "Devus Studio",
+    "email": "support@devus.studio"
+  },
   "license": "MIT",
   "main": "main.cjs",
   "scripts": {
@@ -48,6 +52,7 @@
       "target": ["AppImage", "deb"],
       "icon": "icon.png",
       "category": "Game",
+      "maintainer": "Devus Studio <support@devus.studio>",
       "artifactName": "Devus-Launcher-${version}.${ext}"
     },
     "mac": {
