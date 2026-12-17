@@ -60,8 +60,15 @@ export interface DevusDatabase {
   };
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
-const DB_FILE = path.join(DATA_DIR, 'devus-ecosystem.json');
+function getDataDir(): string {
+  return process.env.DEVUS_DATA_DIR
+    ? path.resolve(process.env.DEVUS_DATA_DIR)
+    : path.resolve(process.cwd(), '.data');
+}
+
+function getDbFile(): string {
+  return path.join(getDataDir(), 'devus-ecosystem.json');
+}
 
 const SEED_COSMETICS: CosmeticItem[] = [
   {
@@ -636,8 +643,9 @@ export function loadDatabase(): DevusDatabase {
     return cachedDb;
   }
   try {
-    if (fs.existsSync(DB_FILE)) {
-      const raw = fs.readFileSync(DB_FILE, 'utf-8');
+    const dbFile = getDbFile();
+    if (fs.existsSync(dbFile)) {
+      const raw = fs.readFileSync(dbFile, 'utf-8');
       const parsed = JSON.parse(raw) as DevusDatabase;
       // Ensure cosmeticBindingsByUuid exists & syncs account views
       if (!parsed.cosmeticBindingsByUuid) {
@@ -697,12 +705,14 @@ export function loadDatabase(): DevusDatabase {
 
 export function saveDatabase(db: DevusDatabase): void {
   cachedDb = db;
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  const dataDir = getDataDir();
+  const dbFile = getDbFile();
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
   }
-  const tmpFile = `${DB_FILE}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  const tmpFile = `${dbFile}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), 'utf-8');
-  fs.renameSync(tmpFile, DB_FILE);
+  fs.renameSync(tmpFile, dbFile);
 }
 
 /**

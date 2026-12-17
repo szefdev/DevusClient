@@ -98,7 +98,12 @@ export const DevusAdminView: React.FC = () => {
     return (
       <div className="flex-1 flex items-center justify-center bg-[#07070b] p-6">
         <div className="max-w-md w-full rounded-xl border border-rose-500/40 bg-[#0e0e16] p-6 space-y-4 text-center">
-          <Lock className="w-8 h-8 text-rose-400 mx-auto" />
+          <img
+            src="/assets/aistudio/Neonowy_fioletowy_emblemat_3D_D__1__db71ef5e.png"
+            alt="Devus Admin"
+            className="w-12 h-12 object-contain mx-auto drop-shadow-[0_0_16px_rgba(168,85,247,0.55)]"
+          />
+          <Lock className="w-6 h-6 text-rose-400 mx-auto" />
           <h2 className="text-lg font-bold text-white">
             {lang === 'pl' ? 'Wymagane uprawnienia Devus Admin' : 'Devus Admin Authorization Required'}
           </h2>
@@ -131,13 +136,20 @@ export const DevusAdminView: React.FC = () => {
     <div className="flex-1 overflow-y-auto bg-[#07070b] text-zinc-100 p-6 lg:p-8">
       <div className="max-w-7xl mx-auto space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-bold">Devus Admin</h1>
-            <p className="text-sm text-zinc-400">
-              {lang === 'pl'
-                ? 'Centralne zarządzanie ekosystemem: uprawnienia RBAC, kosmetyki UUID, wydania GitHub i dziennik audytu.'
-                : 'Central ecosystem command: RBAC permissions, UUID cosmetic grants, GitHub releases, and audit logs.'}
-            </p>
+          <div className="flex items-center gap-3.5">
+            <img
+              src="/assets/aistudio/Neonowy_fioletowy_emblemat_3D_D__1__db71ef5e.png"
+              alt="Devus Admin"
+              className="w-11 h-11 object-contain drop-shadow-[0_0_16px_rgba(168,85,247,0.55)] shrink-0"
+            />
+            <div>
+              <h1 className="text-2xl font-bold">Devus Admin</h1>
+              <p className="text-sm text-zinc-400">
+                {lang === 'pl'
+                  ? 'Centralne zarządzanie ekosystemem: uprawnienia RBAC, kosmetyki UUID, wydania GitHub i dziennik audytu.'
+                  : 'Central ecosystem command: RBAC permissions, UUID cosmetic grants, GitHub releases, and audit logs.'}
+              </p>
+            </div>
           </div>
           <div className="flex items-center gap-1 p-1 rounded-lg bg-zinc-900 border border-zinc-800">
             {(

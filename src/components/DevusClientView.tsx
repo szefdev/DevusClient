@@ -354,6 +354,11 @@ export const DevusClientView: React.FC = () => {
       {/* Client Sub-Navigation Bar */}
       <div className="border-b border-zinc-800 bg-[#0b0b12] px-6 py-2.5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-1.5">
+          <img
+            src="/assets/aistudio/Neonowy_fioletowy_emblemat_3D_D__1__db71ef5e.png"
+            alt="Devus Client"
+            className="w-6 h-6 object-contain mr-1.5 drop-shadow-[0_0_8px_rgba(168,85,247,0.5)]"
+          />
           {(
             [
               ['main-menu', t('clientMainMenu'), <Monitor className="w-3.5 h-3.5" />],
@@ -414,10 +419,10 @@ export const DevusClientView: React.FC = () => {
               <div>
                 <div className="flex items-center gap-3">
                   <img
-                    src="/src/assets/images/devus_logo_emblem_1797436964750.jpg"
+                    src="/assets/aistudio/Neonowy_fioletowy_emblemat_3D_D__1__db71ef5e.png"
                     alt="Devus Emblem"
                     referrerPolicy="no-referrer"
-                    className="w-11 h-11 rounded-xl border border-violet-500/40 object-cover"
+                    className="w-12 h-12 object-contain drop-shadow-[0_0_20px_rgba(168,85,247,0.65)]"
                   />
                   <div>
                     <h1 className="text-3xl font-extrabold tracking-tight text-white">DEVUS CLIENT</h1>

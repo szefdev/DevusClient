@@ -35,10 +35,10 @@ function DevusShell() {
     return (
       <div className="min-h-screen bg-[#07070b] text-zinc-100 flex flex-col items-center justify-center gap-4">
         <img
-          src="/src/assets/images/devus_logo_emblem_1797436964750.jpg"
+          src="/assets/aistudio/Neonowy_fioletowy_emblemat_3D_D__1__db71ef5e.png"
           alt="Devus Client"
           referrerPolicy="no-referrer"
-          className="w-14 h-14 rounded-2xl border border-violet-500/40 object-cover"
+          className="w-16 h-16 object-contain drop-shadow-[0_0_24px_rgba(168,85,247,0.55)]"
         />
         <p className="text-sm font-mono text-zinc-400">
           Initializing Devus API & Microsoft Cosmetics Sync...
@@ -76,9 +76,14 @@ function DevusShell() {
             e.preventDefault();
             setActiveApp('launcher');
           }}
-          className="text-lg font-extrabold tracking-tight text-zinc-900 dark:text-white whitespace-nowrap shrink-0"
+          className="flex items-center gap-2.5 text-lg font-extrabold tracking-tight text-zinc-900 dark:text-white whitespace-nowrap shrink-0"
         >
-          DEVUS
+          <img
+            src="/assets/aistudio/Neonowy_fioletowy_emblemat_3D_D__1__db71ef5e.png"
+            alt="Devus Logo"
+            className="w-7 h-7 object-contain drop-shadow-[0_0_10px_rgba(168,85,247,0.5)]"
+          />
+          <span>DEVUS</span>
         </a>
 
         {/* Zone 2: 4 Clean Single-Line Ecosystem Navigation Links */}

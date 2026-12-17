@@ -390,6 +390,19 @@ export const DevusLauncherView: React.FC = () => {
       {/* Left Launcher Sidebar */}
       <aside className="w-60 shrink-0 border-r border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-[#0b0b12] flex flex-col justify-between p-4">
         <div className="space-y-1">
+          <div className="flex items-center gap-2.5 px-2.5 pb-3 mb-2 border-b border-zinc-200 dark:border-zinc-800/80">
+            <img
+              src="/assets/aistudio/Neonowy_fioletowy_emblemat_3D_D__1__db71ef5e.png"
+              alt="Devus Launcher"
+              className="w-8 h-8 object-contain drop-shadow-[0_0_12px_rgba(168,85,247,0.55)] shrink-0"
+            />
+            <div className="min-w-0">
+              <p className="text-xs font-extrabold tracking-wider text-zinc-900 dark:text-white truncate">
+                DEVUS LAUNCHER
+              </p>
+              <p className="text-[10px] font-mono text-violet-400 truncate">PLAY DIFFERENT.</p>
+            </div>
+          </div>
           {navItems.map((item) => {
             const active = tab === item.id;
             return (
@@ -455,15 +468,22 @@ export const DevusLauncherView: React.FC = () => {
                   DEVUS LAUNCHER 1.0.0 · FABRIC ECOSYSTEM · PLAY DIFFERENT.
                 </p>
                 <div className="mt-2 flex flex-col md:flex-row md:items-end justify-between gap-6">
-                  <div>
-                    <h1 className="text-3xl lg:text-4xl font-bold text-white tracking-tight text-balance">
-                      {activeProfile ? activeProfile.name : 'Devus Client Ultimate'}
-                    </h1>
-                    <p className="mt-1.5 text-sm text-zinc-300">
-                      Minecraft {activeProfile?.minecraftVersion || '1.21.4'} · Fabric Loader{' '}
-                      {activeProfile?.fabricLoaderVersion || '0.16.10'} ·{' '}
-                      {Math.round((activeProfile?.ramMb || 4096) / 1024)} GB RAM
-                    </p>
+                  <div className="flex items-center gap-4">
+                    <img
+                      src="/assets/aistudio/Neonowy_fioletowy_emblemat_3D_D__1__db71ef5e.png"
+                      alt="Devus Emblem"
+                      className="w-14 h-14 object-contain drop-shadow-[0_0_20px_rgba(168,85,247,0.65)] shrink-0"
+                    />
+                    <div>
+                      <h1 className="text-3xl lg:text-4xl font-bold text-white tracking-tight text-balance">
+                        {activeProfile ? activeProfile.name : 'Devus Client Ultimate'}
+                      </h1>
+                      <p className="mt-1.5 text-sm text-zinc-300">
+                        Minecraft {activeProfile?.minecraftVersion || '1.21.4'} · Fabric Loader{' '}
+                        {activeProfile?.fabricLoaderVersion || '0.16.10'} ·{' '}
+                        {Math.round((activeProfile?.ramMb || 4096) / 1024)} GB RAM
+                      </p>
+                    </div>
                   </div>
 
                   <div className="flex items-center gap-3 shrink-0">
@@ -647,20 +667,27 @@ export const DevusLauncherView: React.FC = () => {
 
             {/* Desktop Application & Installer Strip */}
             <div className="rounded-xl border border-violet-500/30 bg-[#0e0e16] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <p className="text-xs font-mono text-violet-400">
-                  STANDALONE DEVUS LAUNCHER APP · AUTO-UPDATES FROM GITHUB
-                </p>
-                <h2 className="text-lg font-bold text-white">
-                  {lang === 'pl'
-                    ? 'Zainstaluj Devus Launcher jako oddzielną aplikację na pulpit'
-                    : 'Install Devus Launcher as a Standalone Desktop Application'}
-                </h2>
-                <p className="text-sm text-zinc-400">
-                  {lang === 'pl'
-                    ? 'Oddzielna aplikacja launchera z automatyczną aktualizacją z GitHub Releases oraz przyciskiem Play uruchamiającym Minecraft.'
-                    : 'Dedicated launcher app with GitHub Releases auto-updating and direct Play launch into Minecraft.'}
-                </p>
+              <div className="flex items-start gap-4">
+                <img
+                  src="/assets/aistudio/Neonowy_fioletowy_emblemat_3D_D__1__db71ef5e.png"
+                  alt="Devus Desktop App"
+                  className="w-12 h-12 object-contain drop-shadow-[0_0_16px_rgba(168,85,247,0.55)] shrink-0 mt-0.5"
+                />
+                <div className="space-y-1">
+                  <p className="text-xs font-mono text-violet-400">
+                    STANDALONE DEVUS LAUNCHER APP · AUTO-UPDATES FROM GITHUB
+                  </p>
+                  <h2 className="text-lg font-bold text-white">
+                    {lang === 'pl'
+                      ? 'Zainstaluj Devus Launcher jako oddzielną aplikację na pulpit'
+                      : 'Install Devus Launcher as a Standalone Desktop Application'}
+                  </h2>
+                  <p className="text-sm text-zinc-400">
+                    {lang === 'pl'
+                      ? 'Oddzielna aplikacja launchera z automatyczną aktualizacją z GitHub Releases oraz przyciskiem Play uruchamiającym Minecraft.'
+                      : 'Dedicated launcher app with GitHub Releases auto-updating and direct Play launch into Minecraft.'}
+                  </p>
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                 <PWAInstallButton lang={lang} />

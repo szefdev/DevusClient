@@ -202,13 +202,20 @@ export const DevusCosmeticsStudioView: React.FC = () => {
     <div className="flex-1 overflow-y-auto bg-[#07070b] text-zinc-100 p-6 lg:p-8">
       <div className="max-w-7xl mx-auto space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-bold">Devus Cosmetics Studio</h1>
-            <p className="text-sm text-zinc-400">
-              {lang === 'pl'
-                ? 'Tworzenie peleryn, czapek, skrzydeł, aur i cząsteczek z podglądem 3D na żywo oraz przypisaniem do kont Microsoft.'
-                : 'Author capes, hats, wings, auras, and particles with live 3D character preview and Microsoft account binding.'}
-            </p>
+          <div className="flex items-center gap-3.5">
+            <img
+              src="/assets/aistudio/Neonowy_fioletowy_emblemat_3D_D__1__db71ef5e.png"
+              alt="Devus Cosmetics Studio"
+              className="w-11 h-11 object-contain drop-shadow-[0_0_16px_rgba(168,85,247,0.55)] shrink-0"
+            />
+            <div>
+              <h1 className="text-2xl font-bold">Devus Cosmetics Studio</h1>
+              <p className="text-sm text-zinc-400">
+                {lang === 'pl'
+                  ? 'Tworzenie peleryn, czapek, skrzydeł, aur i cząsteczek z podglądem 3D na żywo oraz przypisaniem do kont Microsoft.'
+                  : 'Author capes, hats, wings, auras, and particles with live 3D character preview and Microsoft account binding.'}
+              </p>
+            </div>
           </div>
           <div className="flex items-center gap-2">
             <button

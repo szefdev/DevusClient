@@ -5,23 +5,96 @@ const os = require('os');
 const path = require('path');
 
 const LOCAL_URL = 'http://127.0.0.1:3000';
-const HOSTED_URL = 'https://ais-pre-yxq4jh62f4vp5wuq2nw7a6-1044060733845.europe-west2.run.app';
 const DEFAULT_GITHUB_REPO = process.env.DEVUS_GITHUB_REPO || '';
+
+let embeddedHttpServer = null;
+
+function findBundledAppDist() {
+  const candidates = [
+    path.join(process.resourcesPath || '', 'app-dist'),
+    path.join(__dirname, 'app-dist'),
+  ];
+  for (const dir of candidates) {
+    if (
+      dir &&
+      fs.existsSync(path.join(dir, 'server.cjs')) &&
+      fs.existsSync(path.join(dir, 'dist', 'index.html'))
+    ) {
+      return dir;
+    }
+  }
+  return null;
+}
 
 async function resolveLauncherTarget() {
   if (process.env.DEVUS_APP_URL) {
     const clean = process.env.DEVUS_APP_URL.replace(/\/+$/, '');
     return { baseUrl: clean, launcherUrl: `${clean}/?mode=launcher` };
   }
+
+  const bundledDir = findBundledAppDist();
+  if (bundledDir) {
+    process.env.DEVUS_EMBEDDED = '1';
+    process.env.NODE_ENV = 'production';
+    const dataDir = path.join(app.getPath('userData'), 'data');
+    process.env.DEVUS_DATA_DIR = dataDir;
+    const { startServer } = require(path.join(bundledDir, 'server.cjs'));
+    const { port, httpServer } = await startServer({
+      port: 0,
+      host: '127.0.0.1',
+      distDir: path.join(bundledDir, 'dist'),
+      dataDir,
+    });
+    embeddedHttpServer = httpServer;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    return { baseUrl, launcherUrl: `${baseUrl}/?mode=launcher` };
+  }
+
   try {
     const resp = await fetch(`${LOCAL_URL}/api/v1/health`, { signal: AbortSignal.timeout(450) });
     if (resp.ok) {
       return { baseUrl: LOCAL_URL, launcherUrl: `${LOCAL_URL}/?mode=launcher` };
     }
   } catch {
-    // Local dev server not running; use hosted Devus backend
+    // Local dev server not running
   }
-  return { baseUrl: HOSTED_URL, launcherUrl: `${HOSTED_URL}/?mode=launcher` };
+
+  return { baseUrl: '', launcherUrl: '' };
+}
+
+function renderFallbackErrorHtml(message, targetUrl) {
+  const safeMsg = String(message || 'Nie udało się uruchomić interfejsu Devus Launcher.')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  const safeTarget = String(targetUrl || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  return `<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <title>Devus Launcher</title>
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #07070b; color: #f4f4f5; display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+    .card { max-width: 520px; background: #0e0e16; border: 1px solid #27272a; border-radius: 16px; padding: 28px; box-shadow: 0 20px 60px rgba(0,0,0,0.55); }
+    h1 { margin: 0 0 10px; font-size: 20px; color: #c4b5fd; }
+    p { margin: 0 0 14px; font-size: 14px; line-height: 1.5; color: #a1a1aa; }
+    code { display: block; padding: 10px 12px; background: #07070b; border: 1px solid #27272a; border-radius: 8px; font-size: 12px; color: #f4f4f5; word-break: break-all; margin-bottom: 16px; }
+    button { background: #7c3aed; color: #fff; border: 0; border-radius: 8px; padding: 10px 16px; font-weight: 600; cursor: pointer; }
+    button:hover { background: #6d28d9; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Devus Launcher — Błąd ładowania</h1>
+    <p>${safeMsg}</p>
+    ${safeTarget ? `<code>${safeTarget}</code>` : ''}
+    <button onclick="location.reload()">Spróbuj ponownie</button>
+  </div>
+</body>
+</html>`;
 }
 
 function resolveGameDir(rawDir) {
@@ -41,7 +114,6 @@ if (!gotLock) {
   let mainWindow = null;
 
   async function createWindow() {
-    const { baseUrl, launcherUrl } = await resolveLauncherTarget();
     mainWindow = new BrowserWindow({
       width: 1380,
       height: 860,
@@ -49,7 +121,9 @@ if (!gotLock) {
       minHeight: 700,
       backgroundColor: '#07070b',
       title: 'Devus Launcher — PLAY DIFFERENT.',
+      icon: path.join(__dirname, 'icon.png'),
       autoHideMenuBar: true,
+      show: false,
       webPreferences: {
         preload: path.join(__dirname, 'preload.cjs'),
         contextIsolation: true,
@@ -58,17 +132,67 @@ if (!gotLock) {
       },
     });
 
+    const showTimer = setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+        mainWindow.show();
+      }
+    }, 1500);
+
+    mainWindow.once('ready-to-show', () => {
+      clearTimeout(showTimer);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.show();
+      }
+    });
+
+    let baseUrl = '';
+    let launcherUrl = '';
+    try {
+      const target = await resolveLauncherTarget();
+      baseUrl = target.baseUrl;
+      launcherUrl = target.launcherUrl;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await mainWindow.loadURL(
+        `data:text/html;charset=utf-8,${encodeURIComponent(renderFallbackErrorHtml(msg, ''))}`
+      );
+      mainWindow.show();
+      return;
+    }
+
+    if (!launcherUrl) {
+      await mainWindow.loadURL(
+        `data:text/html;charset=utf-8,${encodeURIComponent(
+          renderFallbackErrorHtml(
+            'Brak wbudowanych zasobów desktop/electron/app-dist i lokalny serwer dev nie działa na porcie 3000.',
+            ''
+          )
+        )}`
+      );
+      mainWindow.show();
+      return;
+    }
+
+    mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      if (!isMainFrame || errorCode === -3) return;
+      const html = renderFallbackErrorHtml(
+        `Nie udało się załadować interfejsu (${errorCode}: ${errorDescription}).`,
+        validatedURL
+      );
+      mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    });
+
     mainWindow.loadURL(launcherUrl);
 
     mainWindow.webContents.setWindowOpenHandler(({ url }) => {
       if (
         url.startsWith('https://login.microsoftonline.com') ||
         url.startsWith('https://login.live.com') ||
-        url.startsWith(baseUrl)
+        (baseUrl && url.startsWith(baseUrl))
       ) {
         return { action: 'allow' };
       }
-      if (url.startsWith('https://github.com')) {
+      if (url.startsWith('https://github.com') || url.startsWith('https://modrinth.com')) {
         shell.openExternal(url);
       }
       return { action: 'deny' };
@@ -118,7 +242,6 @@ if (!gotLock) {
 
       const fabricJar = path.join(gameDir, `fabric-loader-${fabricVer}-${mcVer}.jar`);
       if (!fs.existsSync(fabricJar)) {
-        // Launch profile arguments prepared; Fabric client jar not yet downloaded to local disk
         return {
           launched: false,
           command: `${javaBin} -Xmx${safeRam}M -Ddevus.uuid=${uuid} -jar ${fabricJar}`,
@@ -158,6 +281,16 @@ if (!gotLock) {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
+    }
+  });
+  app.on('will-quit', () => {
+    if (embeddedHttpServer) {
+      try {
+        embeddedHttpServer.close();
+      } catch {
+        // Ignore shutdown error
+      }
+      embeddedHttpServer = null;
     }
   });
   app.on('window-all-closed', () => {

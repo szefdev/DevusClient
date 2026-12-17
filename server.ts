@@ -4,7 +4,6 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import zlib from 'zlib';
-import { createServer as createViteServer } from 'vite';
 import {
   MS_SESSION_COOKIE,
   MS_STATE_COOKIE,
@@ -148,7 +147,22 @@ async function lookupMojangProfile(nick: string): Promise<{ id: string; name: st
   }
 }
 
-async function startServer() {
+export interface DevusServerOptions {
+  port?: number;
+  host?: string;
+  distDir?: string;
+  dataDir?: string;
+}
+
+export async function startServer(
+  options: DevusServerOptions = {}
+): Promise<{ port: number; httpServer: http.Server }> {
+  if (options.dataDir) {
+    process.env.DEVUS_DATA_DIR = options.dataDir;
+  }
+  const listenPort = options.port ?? PORT;
+  const listenHost = options.host ?? '0.0.0.0';
+
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
@@ -1956,7 +1970,7 @@ async function startServer() {
   // Export clean repository ZIP archive ready to upload directly to GitHub
   app.get('/api/v1/repo/export.zip', (_req, res) => {
     const rootDir = process.cwd();
-    const skipDirs = new Set(['node_modules', '.data', 'dist', '.git', '.aistudio', 'release-artifacts']);
+    const skipDirs = new Set(['node_modules', '.data', 'dist', 'dev-dist', 'app-dist', '.git', '.aistudio', 'release-artifacts']);
     const skipFiles = new Set(['.env', '.env.local']);
 
     const crcTable = new Uint32Array(256);
@@ -2067,8 +2081,9 @@ async function startServer() {
   const httpServer = http.createServer(app);
 
   // Mount Vite middleware in development or static dist in production
-  if (process.env.NODE_ENV !== 'production') {
+  if (process.env.NODE_ENV !== 'production' && !options.distDir) {
     process.env.DISABLE_HMR = 'true';
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -2080,16 +2095,30 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(process.cwd(), 'dist');
+    const distPath = options.distDir
+      ? path.resolve(options.distDir)
+      : process.env.DEVUS_DIST_DIR
+      ? path.resolve(process.env.DEVUS_DIST_DIR)
+      : path.resolve(process.cwd(), 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Devus API & Ecosystem running on http://0.0.0.0:${PORT}`);
+  return new Promise((resolve) => {
+    httpServer.listen(listenPort, listenHost, () => {
+      const addr = httpServer.address();
+      const actualPort = typeof addr === 'object' && addr ? addr.port : listenPort;
+      if (!process.env.APP_URL && listenHost === '127.0.0.1') {
+        process.env.APP_URL = `http://127.0.0.1:${actualPort}`;
+      }
+      console.log(`Devus API & Ecosystem running on http://${listenHost}:${actualPort}`);
+      resolve({ port: actualPort, httpServer });
+    });
   });
 }
 
-startServer();
+if (process.env.DEVUS_EMBEDDED !== '1') {
+  startServer();
+}

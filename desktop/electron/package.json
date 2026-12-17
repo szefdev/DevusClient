@@ -14,12 +14,27 @@
   "build": {
     "appId": "studio.devus.launcher",
     "productName": "Devus Launcher",
+    "icon": "icon.png",
     "publish": null,
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "package.json",
+      "icon.png",
+      "icon.ico"
+    ],
+    "extraResources": [
+      {
+        "from": "app-dist",
+        "to": "app-dist"
+      }
+    ],
     "directories": {
       "output": "../../release-artifacts"
     },
     "win": {
-      "target": ["nsis", "portable"]
+      "target": ["nsis", "portable"],
+      "icon": "icon.ico"
     },
     "nsis": {
       "oneClick": false,
@@ -31,11 +46,13 @@
     },
     "linux": {
       "target": ["AppImage", "deb"],
+      "icon": "icon.png",
       "category": "Game",
       "artifactName": "Devus-Launcher-${version}.${ext}"
     },
     "mac": {
       "target": ["dmg"],
+      "icon": "icon.png",
       "category": "public.app-category.games",
       "artifactName": "Devus-Launcher-${version}.${ext}"
     }
