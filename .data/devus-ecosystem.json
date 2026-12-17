@@ -32,7 +32,7 @@
         "cos-wings-crystal-seraph"
       ],
       "createdAt": "2026-11-15T10:00:00Z",
-      "lastLoginAt": "2026-12-16T16:41:39.454Z"
+      "lastLoginAt": "2026-12-17T12:19:42.434Z"
     },
     {
       "id": "acc-ms-player",
@@ -114,7 +114,7 @@
         "cos-wings-crystal-seraph"
       ],
       "syncRevision": 1,
-      "lastSyncedAt": "2026-12-16T16:41:39.454Z",
+      "lastSyncedAt": "2026-12-17T12:19:42.434Z",
       "boundDeviceIds": [
         "devus-desktop-primary"
       ]
@@ -411,6 +411,19 @@
           "sizeMb": 6.8
         },
         {
+          "id": "mod-ias",
+          "name": "In-Game Account Switcher",
+          "slug": "in-game-account-switcher",
+          "version": "9.0.2+1.21.4",
+          "mcVersion": "1.21.4",
+          "enabled": true,
+          "required": true,
+          "descriptionPl": "Przełączanie kont Microsoft i offline bezpośrednio w menu gry Minecraft bez wychodzenia do launchera.",
+          "descriptionEn": "Switch Microsoft and offline Minecraft accounts directly inside the client without restarting.",
+          "sha256": "1a5f4b9c88e2",
+          "sizeMb": 1.2
+        },
+        {
           "id": "mod-sodium",
           "name": "Sodium",
           "slug": "sodium",
@@ -537,6 +550,19 @@
           "sizeMb": 6.8
         },
         {
+          "id": "mod-ias",
+          "name": "In-Game Account Switcher",
+          "slug": "in-game-account-switcher",
+          "version": "9.0.2+1.21.4",
+          "mcVersion": "1.21.5",
+          "enabled": true,
+          "required": true,
+          "descriptionPl": "Przełączanie kont Microsoft i offline bezpośrednio w menu gry Minecraft bez wychodzenia do launchera.",
+          "descriptionEn": "Switch Microsoft and offline Minecraft accounts directly inside the client without restarting.",
+          "sha256": "1a5f4b9c88e2",
+          "sizeMb": 1.2
+        },
+        {
           "id": "mod-sodium",
           "name": "Sodium",
           "slug": "sodium",
@@ -640,6 +666,19 @@
           "sizeMb": 6.8
         },
         {
+          "id": "mod-ias",
+          "name": "In-Game Account Switcher",
+          "slug": "in-game-account-switcher",
+          "version": "9.0.2+1.21.4",
+          "mcVersion": "26.1",
+          "enabled": true,
+          "required": true,
+          "descriptionPl": "Przełączanie kont Microsoft i offline bezpośrednio w menu gry Minecraft bez wychodzenia do launchera.",
+          "descriptionEn": "Switch Microsoft and offline Minecraft accounts directly inside the client without restarting.",
+          "sha256": "1a5f4b9c88e2",
+          "sizeMb": 1.2
+        },
+        {
           "id": "mod-sodium",
           "name": "Sodium",
           "slug": "sodium",
@@ -727,6 +766,19 @@
           "descriptionEn": "Built-in Devus Client engine: Menu, Modules, HUD, Cosmetics & Discord RPC.",
           "sha256": "d3v5c0r3a9b1",
           "sizeMb": 6.8
+        },
+        {
+          "id": "mod-ias",
+          "name": "In-Game Account Switcher",
+          "slug": "in-game-account-switcher",
+          "version": "9.0.2+1.21.4",
+          "mcVersion": "1.21.4",
+          "enabled": true,
+          "required": true,
+          "descriptionPl": "Przełączanie kont Microsoft i offline bezpośrednio w menu gry Minecraft bez wychodzenia do launchera.",
+          "descriptionEn": "Switch Microsoft and offline Minecraft accounts directly inside the client without restarting.",
+          "sha256": "1a5f4b9c88e2",
+          "sizeMb": 1.2
         },
         {
           "id": "mod-sodium",
@@ -3340,6 +3392,36 @@
     }
   ],
   "notifications": [
+    {
+      "id": "notif-1797509982434",
+      "type": "cosmetic",
+      "titlePl": "Zalogowano: PolskiSzefDev",
+      "titleEn": "Signed in: PolskiSzefDev",
+      "messagePl": "Zsynchronizowano 6 kosmetyków przypisanych do UUID 8667ba71... (devus-desktop-primary).",
+      "messageEn": "Synced 6 cosmetics bound to UUID 8667ba71... (devus-desktop-primary).",
+      "createdAt": "2026-12-17T12:19:42.434Z",
+      "read": false
+    },
+    {
+      "id": "notif-1797509536469",
+      "type": "cosmetic",
+      "titlePl": "Zalogowano: PolskiSzefDev",
+      "titleEn": "Signed in: PolskiSzefDev",
+      "messagePl": "Zsynchronizowano 6 kosmetyków przypisanych do UUID 8667ba71... (devus-desktop-primary).",
+      "messageEn": "Synced 6 cosmetics bound to UUID 8667ba71... (devus-desktop-primary).",
+      "createdAt": "2026-12-17T12:12:16.469Z",
+      "read": false
+    },
+    {
+      "id": "notif-1797509529070",
+      "type": "cosmetic",
+      "titlePl": "Zalogowano: PolskiSzefDev",
+      "titleEn": "Signed in: PolskiSzefDev",
+      "messagePl": "Zsynchronizowano 6 kosmetyków przypisanych do UUID 8667ba71... (devus-desktop-primary).",
+      "messageEn": "Synced 6 cosmetics bound to UUID 8667ba71... (devus-desktop-primary).",
+      "createdAt": "2026-12-17T12:12:09.070Z",
+      "read": false
+    },
     {
       "id": "notif-1797439299454",
       "type": "cosmetic",

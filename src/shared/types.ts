@@ -61,6 +61,15 @@ export interface DevusAccount {
   lastLoginAt: string;
 }
 
+export interface CosmeticCustomConfig {
+  scale?: number;
+  glowIntensity?: number;
+  speed?: number;
+  metalness?: number;
+  opacity?: number;
+  particleCount?: number;
+}
+
 export interface CosmeticItem {
   id: string;
   name: string;
@@ -76,6 +85,7 @@ export interface CosmeticItem {
   animated: boolean;
   animationStyle: 'pulse' | 'wave' | 'orbit' | 'flap' | 'sparkle' | 'none';
   textureDataUrl?: string;
+  customConfig?: CosmeticCustomConfig;
   published: boolean;
   limited: boolean;
   createdBy: string;

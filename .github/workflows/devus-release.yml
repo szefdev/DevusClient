@@ -8,6 +8,10 @@ on:
     types: [published]
   workflow_dispatch:
 
+concurrency:
+  group: devus-release-${{ github.event.release.tag_name || github.ref_name }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
@@ -29,14 +33,30 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install
-      - run: npm run build
-      - name: Sync Electron version with v* tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Normalize Release Version from Tag
         working-directory: desktop/electron
         shell: bash
-        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version || true
-      - working-directory: desktop/electron
+        env:
+          RAW_TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const raw = (process.env.RAW_TAG || "").replace(/^v/i, "").trim();
+            let ver = "1.0.0";
+            if (/^\d+\.\d+\.\d+([-.][0-9A-Za-z.]+)?$/.test(raw)) {
+              ver = raw;
+            } else if (/^\d+\.\d+$/.test(raw)) {
+              ver = raw + ".0";
+            } else if (/^\d+$/.test(raw)) {
+              ver = raw + ".0.0";
+            }
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.version = ver;
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+            console.log("Electron package version set to:", ver);
+          '
+      - name: Install Electron & Build Installer
+        working-directory: desktop/electron
         run: npm install && npm run ${{ matrix.script }}
       - uses: actions/upload-artifact@v4
         with:
@@ -57,7 +77,7 @@ jobs:
         with:
           path: all-artifacts
           merge-multiple: true
-      - name: Create Release & Attach Installers
+      - name: Attach Installers to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.release.tag_name || github.ref_name }}
