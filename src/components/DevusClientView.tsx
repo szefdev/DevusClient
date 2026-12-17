@@ -425,9 +425,9 @@ export const DevusClientView: React.FC = () => {
                     className="w-12 h-12 object-contain drop-shadow-[0_0_20px_rgba(168,85,247,0.65)]"
                   />
                   <div>
-                    <h1 className="text-3xl font-extrabold tracking-tight text-white">DEVUS CLIENT</h1>
+                    <h1 className="text-3xl font-extrabold tracking-tight text-white">MINECRAFT · DEVUS MOD</h1>
                     <p className="text-xs font-mono text-violet-300">
-                      MC {activeProfile?.minecraftVersion || '1.21.4'} · FABRIC {activeProfile?.fabricLoaderVersion || '0.16.10'} · PLAY DIFFERENT.
+                      MC {activeProfile?.minecraftVersion || '1.21.4'} · FABRIC {activeProfile?.fabricLoaderVersion || '0.16.10'} · DEVUS-CLIENT.JAR + IAS · PLAY DIFFERENT.
                     </p>
                   </div>
                 </div>

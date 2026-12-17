@@ -46,8 +46,18 @@ declare global {
         minecraftNick: string;
         minecraftUuid: string;
         devusSessionToken: string | null;
-      }) => Promise<{ launched: boolean; pid?: number; command?: string; error?: string }>;
+        mods?: Array<{ slug?: string; enabled?: boolean }>;
+        cosmetics?: Record<string, unknown>;
+      }) => Promise<{
+        launched: boolean;
+        pid?: number;
+        resolvedMcVer?: string;
+        modsInstalled?: string[];
+        command?: string;
+        error?: string;
+      }>;
       checkGithubUpdate: (repo?: string) => Promise<{ updateAvailable: boolean; latestVersion?: string }>;
+      onLaunchProgress?: (callback: (data: { pct: number; stage: string }) => void) => () => void;
     };
   }
 }
@@ -221,32 +231,19 @@ export const DevusLauncherView: React.FC = () => {
       await checkGithubUpdate(configuredRepo);
     }
 
-    const stages =
-      lang === 'pl'
-        ? [
-            'Ładowanie moda In-Game Account Switcher (IAS)...',
-            activeAccount
-              ? `Synchronizacja kosmetyków UUID (${activeAccount.minecraftUuid.slice(0, 8)}...)`
-              : 'Gotowość do logowania w grze przez mod IAS...',
-            `Sprawdzanie Fabric ${activeProfile.fabricLoaderVersion} & sum SHA-256...`,
-            `Uruchamianie Minecraft ${activeProfile.minecraftVersion} (${Math.round(activeProfile.ramMb / 1024)} GB RAM)...`,
-          ]
-        : [
-            'Loading In-Game Account Switcher (IAS) Fabric mod...',
-            activeAccount
-              ? `Syncing UUID cosmetics (${activeAccount.minecraftUuid.slice(0, 8)}...)`
-              : 'Ready for in-game login via IAS...',
-            `Verifying Fabric ${activeProfile.fabricLoaderVersion} & SHA-256...`,
-            `Launching Minecraft ${activeProfile.minecraftVersion} (${Math.round(activeProfile.ramMb / 1024)} GB RAM)...`,
-          ];
-
-    for (let i = 0; i < stages.length; i++) {
-      setLaunchProgress({ active: true, pct: (i + 1) * 25, stage: stages[i] });
-      await new Promise((r) => setTimeout(r, 340));
-    }
-
-    // If running inside Electron desktop app, also invoke local Java/Fabric Minecraft launch
+    // In standalone Desktop Launcher (.exe), download & launch real Minecraft Java + Fabric + Devus Mod
     if (window.devusDesktop?.isDesktopApp) {
+      const unsubscribe = window.devusDesktop.onLaunchProgress?.(({ pct, stage }) => {
+        setLaunchProgress({ active: true, pct, stage });
+      });
+      setLaunchProgress({
+        active: true,
+        pct: 4,
+        stage:
+          lang === 'pl'
+            ? 'Przygotowywanie Minecraft, Fabric Loader i moda Devus Client...'
+            : 'Preparing Minecraft, Fabric Loader, and Devus Client mod...',
+      });
       try {
         const res = await window.devusDesktop.launchMinecraft({
           minecraftVersion: activeProfile.minecraftVersion,
@@ -258,17 +255,55 @@ export const DevusLauncherView: React.FC = () => {
           minecraftNick: activeAccount?.minecraftNick || 'Player',
           minecraftUuid: activeAccount?.minecraftUuid || '00000000000000000000000000000000',
           devusSessionToken: devusApi.getToken(),
+          mods: activeProfile.mods.map((m) => ({ slug: m.slug, enabled: m.enabled })),
+          cosmetics: (cosmeticSync?.equippedCosmetics || {}) as Record<string, unknown>,
         });
         if (res.launched) {
+          const mcName = res.resolvedMcVer || activeProfile.minecraftVersion;
           notify(
             lang === 'pl'
-              ? `Uruchomiono Minecraft ${activeProfile.minecraftVersion} (PID ${res.pid || 'Desktop'})`
-              : `Launched Minecraft ${activeProfile.minecraftVersion} (PID ${res.pid || 'Desktop'})`
+              ? `Uruchomiono Minecraft ${mcName} z modem Devus Client & IAS (PID ${res.pid || 'Desktop'}).`
+              : `Launched Minecraft ${mcName} with Devus Client mod & IAS (PID ${res.pid || 'Desktop'}).`
+          );
+        } else {
+          notify(
+            res.error ||
+              (lang === 'pl'
+                ? 'Nie udało się uruchomić Minecraft.'
+                : 'Failed to launch Minecraft.')
           );
         }
-      } catch {
-        // Continue into Devus Client runtime
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Launch error');
+      } finally {
+        unsubscribe?.();
+        setLaunchProgress({ active: false, pct: 0, stage: '' });
       }
+      return;
+    }
+
+    const stages =
+      lang === 'pl'
+        ? [
+            'Ładowanie moda Devus Client i In-Game Account Switcher (IAS)...',
+            activeAccount
+              ? `Synchronizacja kosmetyków UUID (${activeAccount.minecraftUuid.slice(0, 8)}...)`
+              : 'Gotowość do logowania w grze przez mod IAS...',
+            `Sprawdzanie Fabric ${activeProfile.fabricLoaderVersion} & sum SHA-256...`,
+            `Uruchamianie Minecraft ${activeProfile.minecraftVersion} (${Math.round(activeProfile.ramMb / 1024)} GB RAM)...`,
+          ]
+        : [
+            'Loading Devus Client & In-Game Account Switcher (IAS) Fabric mods...',
+            activeAccount
+              ? `Syncing UUID cosmetics (${activeAccount.minecraftUuid.slice(0, 8)}...)`
+              : 'Ready for in-game login via IAS...',
+            `Verifying Fabric ${activeProfile.fabricLoaderVersion} & SHA-256...`,
+            `Launching Minecraft ${activeProfile.minecraftVersion} (${Math.round(activeProfile.ramMb / 1024)} GB RAM)...`,
+          ];
+
+    for (let i = 0; i < stages.length; i++) {
+      setLaunchProgress({ active: true, pct: (i + 1) * 25, stage: stages[i] });
+      await new Promise((r) => setTimeout(r, 340));
     }
 
     setLaunchProgress({ active: false, pct: 0, stage: '' });

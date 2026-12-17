@@ -1,5 +1,6 @@
 const { app, BrowserWindow, ipcMain, shell } = require('electron');
-const { spawn } = require('child_process');
+const { execFile, execFileSync, spawn } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -8,6 +9,7 @@ const LOCAL_URL = 'http://127.0.0.1:3000';
 const DEFAULT_GITHUB_REPO = process.env.DEVUS_GITHUB_REPO || '';
 
 let embeddedHttpServer = null;
+let mainWindow = null;
 
 function findBundledAppDist() {
   const candidates = [
@@ -107,12 +109,390 @@ function resolveGameDir(rawDir) {
   return path.resolve(rawDir);
 }
 
+function emitLaunchProgress(pct, stage) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('devus:launch-progress', { pct, stage });
+  }
+}
+
+function getMojangOsName() {
+  if (process.platform === 'win32') return 'windows';
+  if (process.platform === 'darwin') return 'osx';
+  return 'linux';
+}
+
+function isMojangRuleAllowed(rules) {
+  if (!Array.isArray(rules) || rules.length === 0) return true;
+  const currentOs = getMojangOsName();
+  let allowed = false;
+  for (const rule of rules) {
+    if (rule.features && Object.keys(rule.features).length > 0) {
+      continue;
+    }
+    const osMatch = !rule.os || !rule.os.name || rule.os.name === currentOs;
+    if (osMatch) {
+      allowed = rule.action === 'allow';
+    }
+  }
+  return allowed;
+}
+
+function mavenToPath(coord) {
+  const parts = String(coord).split(':');
+  const group = parts[0].replace(/\./g, '/');
+  const artifact = parts[1];
+  const version = parts[2];
+  const classifier = parts[3] ? `-${parts[3]}` : '';
+  return `${group}/${artifact}/${version}/${artifact}-${version}${classifier}.jar`;
+}
+
+async function fetchJson(url, headers = {}) {
+  const resp = await fetch(url, {
+    headers: { 'User-Agent': 'Devus-Launcher/1.0 (devus.studio)', ...headers },
+  });
+  if (!resp.ok) {
+    throw new Error(`HTTP ${resp.status} fetching ${url}`);
+  }
+  return resp.json();
+}
+
+async function downloadFile(url, destPath, expectedSha1) {
+  if (fs.existsSync(destPath)) {
+    if (!expectedSha1) return;
+    const data = fs.readFileSync(destPath);
+    const hash = crypto.createHash('sha1').update(data).digest('hex');
+    if (hash.toLowerCase() === expectedSha1.toLowerCase()) return;
+  }
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  const resp = await fetch(url, {
+    headers: { 'User-Agent': 'Devus-Launcher/1.0 (devus.studio)' },
+    redirect: 'follow',
+  });
+  if (!resp.ok) {
+    throw new Error(`Download failed (${resp.status}) for ${url}`);
+  }
+  const buf = Buffer.from(await resp.arrayBuffer());
+  const tmp = `${destPath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, buf);
+  fs.renameSync(tmp, destPath);
+}
+
+async function runBatch(items, concurrency, worker) {
+  let idx = 0;
+  const runners = Array.from({ length: Math.min(concurrency, Math.max(1, items.length)) }, async () => {
+    while (idx < items.length) {
+      const current = items[idx++];
+      await worker(current);
+    }
+  });
+  await Promise.all(runners);
+}
+
+function extractArchive(archivePath, destDir) {
+  fs.mkdirSync(destDir, { recursive: true });
+  try {
+    execFileSync('tar', ['-xf', archivePath, '-C', destDir], { stdio: 'ignore' });
+    return;
+  } catch {
+    if (process.platform === 'win32') {
+      const escapedArchive = archivePath.replace(/'/g, "''");
+      const escapedDest = destDir.replace(/'/g, "''");
+      execFileSync(
+        'powershell',
+        [
+          '-NoProfile',
+          '-Command',
+          `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${escapedArchive}', '${escapedDest}', $true)`,
+        ],
+        { stdio: 'ignore' }
+      );
+      return;
+    }
+    throw new Error(`Cannot extract archive: ${archivePath}`);
+  }
+}
+
+function getJavaMajorVersion(javaExe) {
+  try {
+    const out = execFileSync(javaExe, ['-version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    return parseJavaMajor(out);
+  } catch (err) {
+    const stderr = err && err.stderr ? String(err.stderr) : '';
+    const stdout = err && err.stdout ? String(err.stdout) : '';
+    return parseJavaMajor(stderr + '\n' + stdout);
+  }
+}
+
+function parseJavaMajor(output) {
+  const m = String(output).match(/version\s+"(\d+)(?:\.(\d+))?/);
+  if (!m) return 0;
+  const first = Number(m[1]);
+  if (first === 1 && m[2]) return Number(m[2]);
+  return first;
+}
+
+function findRecursiveJavaBin(rootDir, exeName) {
+  if (!rootDir || !fs.existsSync(rootDir)) return null;
+  const direct = path.join(rootDir, 'bin', exeName);
+  if (fs.existsSync(direct)) return direct;
+  try {
+    const entries = fs.readdirSync(rootDir, { withFileTypes: true });
+    for (const e of entries) {
+      if (e.isDirectory()) {
+        const sub = path.join(rootDir, e.name);
+        const found =
+          fs.existsSync(path.join(sub, 'bin', exeName))
+            ? path.join(sub, 'bin', exeName)
+            : fs.existsSync(path.join(sub, 'Contents', 'Home', 'bin', exeName))
+            ? path.join(sub, 'Contents', 'Home', 'bin', exeName)
+            : null;
+        if (found) return found;
+      }
+    }
+  } catch {
+    // Ignore permission errors
+  }
+  return null;
+}
+
+async function ensureJavaRuntime(customPath, requiredMajor) {
+  const isWin = process.platform === 'win32';
+  const exeName = isWin ? 'javaw.exe' : 'java';
+  const cliName = isWin ? 'java.exe' : 'java';
+  const managedRoot = path.join(os.homedir(), '.devus', 'runtime', 'jre-21');
+
+  const candidates = [];
+  if (customPath && typeof customPath === 'string' && fs.existsSync(customPath)) {
+    candidates.push(customPath);
+  }
+
+  const managed = findRecursiveJavaBin(managedRoot, exeName);
+  if (managed) candidates.push(managed);
+
+  if (isWin) {
+    const localApp = process.env.LOCALAPPDATA || '';
+    const programFiles86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+    const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    const mcDirs = [
+      path.join(localApp, 'Packages', 'Microsoft.4297127D64EC6_8wekyb3d8bbwe', 'LocalCache', 'Local', 'runtime', 'java-runtime-delta', 'windows-x64', 'java-runtime-delta', 'bin', exeName),
+      path.join(localApp, 'Packages', 'Microsoft.4297127D64EC6_8wekyb3d8bbwe', 'LocalCache', 'Local', 'runtime', 'java-runtime-gamma', 'windows-x64', 'java-runtime-gamma', 'bin', exeName),
+      path.join(programFiles86, 'Minecraft Launcher', 'runtime', 'java-runtime-delta', 'windows-x64', 'java-runtime-delta', 'bin', exeName),
+      path.join(programFiles86, 'Minecraft Launcher', 'runtime', 'java-runtime-gamma', 'windows-x64', 'java-runtime-gamma', 'bin', exeName),
+    ];
+    candidates.push(...mcDirs);
+    for (const base of [
+      path.join(programFiles, 'Eclipse Adoptium'),
+      path.join(programFiles, 'Java'),
+      path.join(programFiles, 'Microsoft'),
+      path.join(os.homedir(), '.jdks'),
+    ]) {
+      const f = findRecursiveJavaBin(base, exeName);
+      if (f) candidates.push(f);
+    }
+  } else if (process.platform === 'darwin') {
+    const f = findRecursiveJavaBin('/Library/Java/JavaVirtualMachines', exeName);
+    if (f) candidates.push(f);
+  } else {
+    const f = findRecursiveJavaBin('/usr/lib/jvm', exeName);
+    if (f) candidates.push(f);
+  }
+
+  candidates.push(cliName);
+
+  for (const cand of candidates) {
+    const major = getJavaMajorVersion(cand);
+    if (major >= requiredMajor) {
+      return cand;
+    }
+  }
+
+  emitLaunchProgress(8, 'Pobieranie Java 21 (Eclipse Temurin JRE)...');
+  const adoptOs = isWin ? 'windows' : process.platform === 'darwin' ? 'mac' : 'linux';
+  const adoptArch = process.arch === 'arm64' ? 'aarch64' : 'x64';
+  const ext = isWin ? 'zip' : 'tar.gz';
+  const archivePath = path.join(os.homedir(), '.devus', 'runtime', `temurin-jre-21.${ext}`);
+  const jreUrl = `https://api.adoptium.net/v3/binary/latest/21/ga/${adoptOs}/${adoptArch}/jre/hotspot/normal/eclipse`;
+  await downloadFile(jreUrl, archivePath);
+  emitLaunchProgress(14, 'Rozpakowywanie środowiska Java 21...');
+  extractArchive(archivePath, managedRoot);
+  try {
+    fs.unlinkSync(archivePath);
+  } catch {
+    // Ignore cleanup error
+  }
+  const installed = findRecursiveJavaBin(managedRoot, exeName);
+  if (!installed) {
+    throw new Error('Nie udało się odnaleźć pliku java po pobraniu JRE 21.');
+  }
+  if (!isWin) {
+    try {
+      fs.chmodSync(installed, 0o755);
+    } catch {
+      // Ignore chmod error
+    }
+  }
+  return installed;
+}
+
+function buildJarBuffer(entries) {
+  const crcTable = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[i] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let crc = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) crc = crcTable[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+    return (crc ^ 0xffffffff) >>> 0;
+  };
+
+  const localParts = [];
+  const cdParts = [];
+  let offset = 0;
+
+  for (const item of entries) {
+    const nameBuf = Buffer.from(item.name.replace(/\\/g, '/'), 'utf8');
+    const content = Buffer.isBuffer(item.data) ? item.data : Buffer.from(item.data, 'utf8');
+    const crc = crc32(content);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0x0800, 6);
+    localHeader.writeUInt16LE(0, 8);
+    localHeader.writeUInt16LE(0, 10);
+    localHeader.writeUInt16LE(0, 12);
+    localHeader.writeUInt32LE(crc, 14);
+    localHeader.writeUInt32LE(content.length, 18);
+    localHeader.writeUInt32LE(content.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+    localParts.push(localHeader, nameBuf, content);
+
+    const cdHeader = Buffer.alloc(46);
+    cdHeader.writeUInt32LE(0x02014b50, 0);
+    cdHeader.writeUInt16LE(20, 4);
+    cdHeader.writeUInt16LE(20, 6);
+    cdHeader.writeUInt16LE(0x0800, 8);
+    cdHeader.writeUInt16LE(0, 10);
+    cdHeader.writeUInt16LE(0, 12);
+    cdHeader.writeUInt16LE(0, 14);
+    cdHeader.writeUInt32LE(crc, 16);
+    cdHeader.writeUInt32LE(content.length, 20);
+    cdHeader.writeUInt32LE(content.length, 24);
+    cdHeader.writeUInt16LE(nameBuf.length, 28);
+    cdHeader.writeUInt16LE(0, 30);
+    cdHeader.writeUInt16LE(0, 32);
+    cdHeader.writeUInt16LE(0, 34);
+    cdHeader.writeUInt16LE(0, 36);
+    cdHeader.writeUInt32LE(0, 38);
+    cdHeader.writeUInt32LE(offset, 42);
+    cdParts.push(cdHeader, nameBuf);
+
+    offset += localHeader.length + nameBuf.length + content.length;
+  }
+
+  const cdBuffer = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuffer.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, cdBuffer, eocd]);
+}
+
+function stageDevusClientMod(gameDir, mcVer, payload) {
+  const modsDir = path.join(gameDir, 'mods');
+  const configDir = path.join(gameDir, 'config');
+  fs.mkdirSync(modsDir, { recursive: true });
+  fs.mkdirSync(configDir, { recursive: true });
+
+  const entries = [
+    {
+      name: 'fabric.mod.json',
+      data: JSON.stringify(
+        {
+          schemaVersion: 1,
+          id: 'devus-client',
+          version: '1.0.0',
+          name: 'Devus Client',
+          description: 'Devus Client Ultimate Mod — HUD, Cosmetics Sync & In-Game Account Switcher integration.',
+          authors: ['Devus Studio', 'PolskiSzefDev'],
+          contact: { homepage: 'https://devus.studio' },
+          license: 'MIT',
+          environment: 'client',
+          icon: 'assets/devus-client/icon.png',
+        },
+        null,
+        2
+      ),
+    },
+    {
+      name: 'assets/minecraft/texts/splashes.txt',
+      data: 'PLAY DIFFERENT.\nDevus Client Ultimate!\nPolskiSzefDev Edition\nFabric + Devus Mod!\nIn-Game Account Switcher Ready!\n',
+    },
+  ];
+
+  const iconCandidates = [
+    path.join(__dirname, 'icon.png'),
+    path.join(process.resourcesPath || '', 'icon.png'),
+  ];
+  for (const ic of iconCandidates) {
+    if (ic && fs.existsSync(ic)) {
+      entries.push({ name: 'assets/devus-client/icon.png', data: fs.readFileSync(ic) });
+      break;
+    }
+  }
+
+  const modJarPath = path.join(modsDir, 'devus-client-1.0.0.jar');
+  fs.writeFileSync(modJarPath, buildJarBuffer(entries));
+
+  fs.writeFileSync(
+    path.join(configDir, 'devus-client.json'),
+    JSON.stringify(
+      {
+        clientVersion: '1.0.0',
+        minecraftVersion: mcVer,
+        accountNick: payload?.minecraftNick || 'Player',
+        accountUuid: payload?.minecraftUuid || '',
+        equippedCosmetics: payload?.cosmetics || {},
+        updatedAt: new Date().toISOString(),
+      },
+      null,
+      2
+    ),
+    'utf8'
+  );
+}
+
+async function installModrinthFabricMod(slug, mcVer, modsDir) {
+  try {
+    const gv = encodeURIComponent(JSON.stringify([mcVer]));
+    const ld = encodeURIComponent(JSON.stringify(['fabric']));
+    const url = `https://api.modrinth.com/v2/project/${encodeURIComponent(slug)}/version?game_versions=${gv}&loaders=${ld}`;
+    const versions = await fetchJson(url);
+    if (!Array.isArray(versions) || versions.length === 0) return null;
+    const files = versions[0].files || [];
+    const primary = files.find((f) => f.primary) || files[0];
+    if (!primary || !primary.url || !primary.filename) return null;
+    const dest = path.join(modsDir, primary.filename);
+    await downloadFile(primary.url, dest, primary.hashes?.sha1);
+    return primary.filename;
+  } catch {
+    return null;
+  }
+}
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  let mainWindow = null;
-
   async function createWindow() {
     mainWindow = new BrowserWindow({
       width: 1380,
@@ -226,53 +606,240 @@ if (!gotLock) {
   ipcMain.handle('devus:launch-minecraft', async (_evt, payload) => {
     try {
       const safeRam = Math.max(1024, Math.min(32768, Number(payload?.ramMb || 4096)));
-      const mcVer = String(payload?.minecraftVersion || '1.21.4').replace(/[^0-9.a-zA-Z_-]/g, '');
-      const fabricVer = String(payload?.fabricLoaderVersion || '0.16.10').replace(/[^0-9.a-zA-Z_-]/g, '');
-      const nick = String(payload?.minecraftNick || 'Player').replace(/[^a-zA-Z0-9_]/g, '');
-      const uuid = String(payload?.minecraftUuid || '').replace(/[^a-fA-F0-9-]/g, '');
+      const requestedMc = String(payload?.minecraftVersion || '1.21.4').replace(/[^0-9.a-zA-Z_-]/g, '');
+      const requestedFabric = String(payload?.fabricLoaderVersion || '0.16.10').replace(/[^0-9.a-zA-Z_-]/g, '');
+      const nick = String(payload?.minecraftNick || 'Player').replace(/[^a-zA-Z0-9_]/g, '') || 'Player';
+      const uuid = String(payload?.minecraftUuid || '00000000000000000000000000000000').replace(/[^a-fA-F0-9-]/g, '');
       const gameDir = resolveGameDir(payload?.gameDir);
       fs.mkdirSync(gameDir, { recursive: true });
 
-      const javaBin =
-        typeof payload?.javaPath === 'string' && fs.existsSync(payload.javaPath)
-          ? payload.javaPath
-          : process.platform === 'win32'
-          ? 'javaw'
-          : 'java';
+      emitLaunchProgress(4, 'Sprawdzanie środowiska Java...');
+      const javaBin = await ensureJavaRuntime(payload?.javaPath, 21);
 
-      const fabricJar = path.join(gameDir, `fabric-loader-${fabricVer}-${mcVer}.jar`);
-      if (!fs.existsSync(fabricJar)) {
-        return {
-          launched: false,
-          command: `${javaBin} -Xmx${safeRam}M -Ddevus.uuid=${uuid} -jar ${fabricJar}`,
-          error: 'Local Minecraft/Fabric runtime jar not yet staged; launched integrated Devus Client runtime.',
-        };
+      emitLaunchProgress(16, `Pobieranie manifestu Minecraft (${requestedMc})...`);
+      const manifest = await fetchJson('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json');
+      let mcEntry = manifest.versions.find((v) => v.id === requestedMc);
+      if (!mcEntry) {
+        mcEntry = manifest.versions.find((v) => v.id === manifest.latest?.release) || manifest.versions[0];
+      }
+      const mcVer = mcEntry.id;
+
+      const versionDir = path.join(gameDir, 'versions', mcVer);
+      const nativesDir = path.join(versionDir, 'natives');
+      const librariesDir = path.join(gameDir, 'libraries');
+      const assetsDir = path.join(gameDir, 'assets');
+      const modsDir = path.join(gameDir, 'mods');
+      fs.mkdirSync(versionDir, { recursive: true });
+      fs.mkdirSync(nativesDir, { recursive: true });
+      fs.mkdirSync(librariesDir, { recursive: true });
+      fs.mkdirSync(assetsDir, { recursive: true });
+      fs.mkdirSync(modsDir, { recursive: true });
+
+      const mcMetaPath = path.join(versionDir, `${mcVer}.json`);
+      const mcMeta = await fetchJson(mcEntry.url);
+      fs.writeFileSync(mcMetaPath, JSON.stringify(mcMeta, null, 2), 'utf8');
+
+      emitLaunchProgress(24, `Pobieranie klienta Minecraft ${mcVer}...`);
+      const clientJarPath = path.join(versionDir, `${mcVer}.jar`);
+      await downloadFile(mcMeta.downloads.client.url, clientJarPath, mcMeta.downloads.client.sha1);
+
+      emitLaunchProgress(34, 'Pobieranie bibliotek Minecraft & natives...');
+      const classpathSet = new Set();
+      const libTasks = [];
+      const nativeArchives = [];
+      const mojangOs = getMojangOsName();
+
+      for (const lib of mcMeta.libraries || []) {
+        if (!isMojangRuleAllowed(lib.rules)) continue;
+        if (lib.downloads?.artifact?.url && lib.downloads?.artifact?.path) {
+          const dest = path.join(librariesDir, lib.downloads.artifact.path);
+          classpathSet.add(dest);
+          libTasks.push({ url: lib.downloads.artifact.url, dest, sha1: lib.downloads.artifact.sha1 });
+        }
+        const nativeKey = lib.natives?.[mojangOs];
+        if (nativeKey && lib.downloads?.classifiers?.[nativeKey]) {
+          const clf = lib.downloads.classifiers[nativeKey];
+          const dest = path.join(librariesDir, clf.path);
+          nativeArchives.push({ url: clf.url, dest, sha1: clf.sha1 });
+        }
       }
 
-      const child = spawn(
-        javaBin,
-        [
-          `-Xmx${safeRam}M`,
-          '-Xms1024M',
-          `-Ddevus.session.uuid=${uuid}`,
-          '-jar',
-          fabricJar,
-          '--username',
-          nick,
-          '--uuid',
-          uuid,
-          '--version',
-          mcVer,
-          '--gameDir',
-          gameDir,
-        ],
-        { detached: true, stdio: 'ignore' }
-      );
-      child.unref();
+      await runBatch(libTasks, 12, (t) => downloadFile(t.url, t.dest, t.sha1));
+      await runBatch(nativeArchives, 6, async (t) => {
+        await downloadFile(t.url, t.dest, t.sha1);
+        extractArchive(t.dest, nativesDir);
+      });
 
-      return { launched: true, pid: child.pid };
+      emitLaunchProgress(48, 'Sprawdzanie zasobów (assets) Minecraft...');
+      const assetIdxId = mcMeta.assetIndex.id;
+      const assetIdxPath = path.join(assetsDir, 'indexes', `${assetIdxId}.json`);
+      const assetIndex = await fetchJson(mcMeta.assetIndex.url);
+      fs.mkdirSync(path.dirname(assetIdxPath), { recursive: true });
+      fs.writeFileSync(assetIdxPath, JSON.stringify(assetIndex), 'utf8');
+
+      const assetObjects = Object.values(assetIndex.objects || {});
+      const missingAssets = [];
+      for (const obj of assetObjects) {
+        const prefix = obj.hash.slice(0, 2);
+        const dest = path.join(assetsDir, 'objects', prefix, obj.hash);
+        if (!fs.existsSync(dest)) {
+          missingAssets.push({
+            url: `https://resources.download.minecraft.net/${prefix}/${obj.hash}`,
+            dest,
+            sha1: obj.hash,
+          });
+        }
+      }
+      if (missingAssets.length > 0) {
+        let done = 0;
+        await runBatch(missingAssets, 20, async (t) => {
+          await downloadFile(t.url, t.dest, t.sha1);
+          done++;
+          if (done % 150 === 0 || done === missingAssets.length) {
+            const pct = 48 + Math.round((done / missingAssets.length) * 18);
+            emitLaunchProgress(pct, `Pobieranie zasobów gry (${done}/${missingAssets.length})...`);
+          }
+        });
+      }
+
+      emitLaunchProgress(70, `Instalowanie Fabric Loader dla Minecraft ${mcVer}...`);
+      let fabricVer = requestedFabric;
+      let fabricProfile = null;
+      try {
+        fabricProfile = await fetchJson(
+          `https://meta.fabricmc.net/v2/versions/loader/${encodeURIComponent(mcVer)}/${encodeURIComponent(fabricVer)}/profile/json`
+        );
+      } catch {
+        const loaders = await fetchJson(`https://meta.fabricmc.net/v2/versions/loader/${encodeURIComponent(mcVer)}`);
+        if (!Array.isArray(loaders) || loaders.length === 0) {
+          throw new Error(`Brak Fabric Loader dla wersji Minecraft ${mcVer}.`);
+        }
+        const preferred = loaders.find((l) => l.loader?.stable) || loaders[0];
+        fabricVer = preferred.loader.version;
+        fabricProfile = await fetchJson(
+          `https://meta.fabricmc.net/v2/versions/loader/${encodeURIComponent(mcVer)}/${encodeURIComponent(fabricVer)}/profile/json`
+        );
+      }
+
+      const fabricLibTasks = [];
+      for (const flib of fabricProfile.libraries || []) {
+        const rel = mavenToPath(flib.name);
+        const base = (flib.url || 'https://maven.fabricmc.net/').replace(/\/+$/, '');
+        const dest = path.join(librariesDir, rel);
+        classpathSet.add(dest);
+        fabricLibTasks.push({ url: `${base}/${rel}`, dest });
+      }
+      await runBatch(fabricLibTasks, 8, (t) => downloadFile(t.url, t.dest));
+      classpathSet.add(clientJarPath);
+
+      emitLaunchProgress(82, 'Instalowanie moda Devus Client, Fabric API i In-Game Account Switcher...');
+      stageDevusClientMod(gameDir, mcVer, payload);
+      const installedMods = ['devus-client-1.0.0.jar'];
+
+      const requiredSlugs = new Set(['fabric-api', 'in-game-account-switcher']);
+      if (Array.isArray(payload?.mods)) {
+        for (const m of payload.mods) {
+          if (m && m.enabled !== false && typeof m.slug === 'string' && m.slug.trim()) {
+            requiredSlugs.add(m.slug.trim());
+          }
+        }
+      }
+      for (const slug of requiredSlugs) {
+        const fname = await installModrinthFabricMod(slug, mcVer, modsDir);
+        if (fname) installedMods.push(fname);
+      }
+
+      emitLaunchProgress(94, `Uruchamianie Minecraft ${mcVer} z modem Devus Client...`);
+      const cpSeparator = process.platform === 'win32' ? ';' : ':';
+      const classpath = Array.from(classpathSet).join(cpSeparator);
+      const mainClass = fabricProfile.mainClass || 'net.fabricmc.loader.impl.launch.knot.KnotClient';
+
+      const args = [
+        `-Xmx${safeRam}M`,
+        '-Xms512M',
+        `-Djava.library.path=${nativesDir}`,
+        '-Dminecraft.launcher.brand=Devus-Launcher',
+        '-Dminecraft.launcher.version=1.0.0',
+        '-cp',
+        classpath,
+        mainClass,
+        '--username',
+        nick,
+        '--version',
+        `${mcVer}-fabric-${fabricVer}`,
+        '--gameDir',
+        gameDir,
+        '--assetsDir',
+        assetsDir,
+        '--assetIndex',
+        assetIdxId,
+        '--uuid',
+        uuid,
+        '--accessToken',
+        '0',
+        '--userType',
+        'msa',
+        '--versionType',
+        'Devus Client',
+      ];
+
+      const child = spawn(javaBin, args, {
+        cwd: gameDir,
+        detached: true,
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+
+      let earlyStderr = '';
+      if (child.stderr) {
+        child.stderr.on('data', (chunk) => {
+          if (earlyStderr.length < 2000) earlyStderr += chunk.toString('utf8');
+        });
+      }
+
+      const launchOutcome = await new Promise((resolve) => {
+        let settled = false;
+        const done = (val) => {
+          if (!settled) {
+            settled = true;
+            resolve(val);
+          }
+        };
+        child.once('error', (err) => {
+          done({ launched: false, error: err.message });
+        });
+        child.once('exit', (code) => {
+          if (code !== 0) {
+            done({
+              launched: false,
+              error: `Minecraft zakończył się kodem ${code}${earlyStderr ? `: ${earlyStderr.trim().slice(0, 300)}` : ''}`,
+            });
+          } else {
+            done({ launched: true, pid: child.pid });
+          }
+        });
+        setTimeout(() => {
+          if (child.stderr) child.stderr.destroy();
+          child.unref();
+          done({
+            launched: true,
+            pid: child.pid,
+            resolvedMcVer: mcVer,
+            fabricVer,
+            gameDir,
+            modsInstalled: installedMods,
+          });
+        }, 1200);
+      });
+
+      if (launchOutcome.launched) {
+        emitLaunchProgress(100, `Minecraft ${mcVer} uruchomiony!`);
+      }
+      return launchOutcome;
     } catch (err) {
-      return { launched: false, error: err instanceof Error ? err.message : 'Launch error' };
+      return {
+        launched: false,
+        error: err instanceof Error ? err.message : 'Błąd uruchamiania Minecraft',
+      };
     }
   });
 
