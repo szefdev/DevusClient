@@ -24,8 +24,7 @@
       "main.cjs",
       "preload.cjs",
       "package.json",
-      "icon.png",
-      "icon.ico"
+      "icon.png"
     ],
     "extraResources": [
       {
@@ -38,7 +37,7 @@
     },
     "win": {
       "target": ["nsis", "portable"],
-      "icon": "icon.ico"
+      "icon": "icon.png"
     },
     "nsis": {
       "oneClick": false,
