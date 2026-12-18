@@ -405,8 +405,10 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
   const deleteProfile = useCallback(async (id: string) => {
     const resp = await devusApi.deleteProfile(id);
     setProfiles(resp.profiles);
-    if (resp.profiles[0]) setActiveProfileId(resp.profiles[0].id);
-  }, [setActiveProfileId]);
+    if (id === activeProfileId || !resp.profiles.some((p) => p.id === activeProfileId)) {
+      if (resp.profiles[0]) setActiveProfileId(resp.profiles[0].id);
+    }
+  }, [activeProfileId, setActiveProfileId]);
 
   const installModrinthMod = useCallback(
     async (payload: {

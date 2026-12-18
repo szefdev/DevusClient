@@ -198,6 +198,8 @@ export const DevusLauncherView: React.FC = () => {
   const [newProfRam, setNewProfRam] = useState(4096);
   const [newProfJvmArgs, setNewProfJvmArgs] = useState('-XX:+UseG1GC -XX:+ParallelRefProcEnabled');
   const [newProfStarterPack, setNewProfStarterPack] = useState<'core' | 'clean' | 'copy'>('core');
+  const [confirmDeleteProfileKey, setConfirmDeleteProfileKey] = useState<string | null>(null);
+  const [deletingProfileId, setDeletingProfileId] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const modFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -464,6 +466,35 @@ export const DevusLauncherView: React.FC = () => {
         ? `Utworzono profil w ~/devus/profiles/${folderSlug}/ (${chosenMc}).`
         : `Created profile at ~/devus/profiles/${folderSlug}/ (${chosenMc}).`
     );
+  };
+
+  const handleDeleteProfile = async (prof: ClientProfile) => {
+    if (profiles.length <= 1) {
+      notify(
+        lang === 'pl'
+          ? 'Nie można usunąć ostatniego profilu gry.'
+          : 'Cannot delete the last remaining game profile.'
+      );
+      return;
+    }
+    setDeletingProfileId(prof.id);
+    try {
+      await deleteProfile(prof.id);
+      setConfirmDeleteProfileKey(null);
+      if (editingProfileId === prof.id) {
+        setEditingProfileId(null);
+        setNewProfileOpen(false);
+      }
+      notify(
+        lang === 'pl'
+          ? `Usunięto profil „${prof.name}”.`
+          : `Deleted profile "${prof.name}".`
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : lang === 'pl' ? 'Nie udało się usunąć profilu.' : 'Failed to delete profile.');
+    } finally {
+      setDeletingProfileId(null);
+    }
   };
 
   const getEffectiveTargetIds = (): string[] => {
@@ -765,6 +796,45 @@ export const DevusLauncherView: React.FC = () => {
                       <Plus className="w-4 h-4 text-violet-400" />
                       <span>{lang === 'pl' ? 'Nowy profil' : 'New Profile'}</span>
                     </button>
+                    {activeProfile &&
+                      (confirmDeleteProfileKey === `home:${activeProfile.id}` ? (
+                        <div className="flex items-center gap-1.5 rounded-lg border border-rose-500/50 bg-rose-950/60 px-2.5 py-1.5">
+                          <button
+                            type="button"
+                            disabled={deletingProfileId === activeProfile.id}
+                            onClick={() => handleDeleteProfile(activeProfile)}
+                            className="rounded-md bg-rose-600 hover:bg-rose-500 disabled:opacity-60 px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap"
+                          >
+                            {lang === 'pl' ? 'Potwierdź usunięcie' : 'Confirm delete'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteProfileKey(null)}
+                            className="rounded-md border border-zinc-700 bg-zinc-900 hover:text-white px-2.5 py-1 text-xs font-medium text-zinc-300 whitespace-nowrap"
+                          >
+                            {t('cancel')}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={profiles.length <= 1 || deletingProfileId === activeProfile.id}
+                          onClick={() => setConfirmDeleteProfileKey(`home:${activeProfile.id}`)}
+                          title={
+                            profiles.length <= 1
+                              ? lang === 'pl'
+                                ? 'Nie można usunąć ostatniego pozostałego profilu'
+                                : 'Cannot delete the last remaining profile'
+                              : lang === 'pl'
+                              ? `Usuń aktywny profil (${activeProfile.name})`
+                              : `Delete active profile (${activeProfile.name})`
+                          }
+                          className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900/95 hover:border-rose-500/60 hover:text-rose-300 disabled:opacity-45 disabled:cursor-not-allowed px-3 py-2.5 text-xs font-medium text-zinc-300 whitespace-nowrap transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4 text-rose-400" />
+                          <span>{lang === 'pl' ? 'Usuń profil' : 'Delete Profile'}</span>
+                        </button>
+                      ))}
                     <button
                       onClick={() => handleLaunchGame()}
                       disabled={launchProgress.active}
@@ -813,8 +883,8 @@ export const DevusLauncherView: React.FC = () => {
               </div>
             </div>
 
-            {/* 3-Column Summary Row */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            {/* 2-Column Summary Row */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0e0e16] p-4">
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
                   {lang === 'pl' ? 'Aktywne Mody Fabric' : 'Active Fabric Mods'}
@@ -825,25 +895,6 @@ export const DevusLauncherView: React.FC = () => {
                 </p>
                 <p className="mt-1 text-xs font-mono text-zinc-500 truncate">
                   Fabric {activeProfile?.fabricLoaderVersion || '0.16.10'} · IAS Ready
-                </p>
-              </div>
-              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0e0e16] p-4">
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  {lang === 'pl' ? 'Plakietka Devus Client' : 'Devus Client Badge'}
-                </p>
-                <div className="mt-1 flex items-center justify-between gap-2">
-                  <DevusNickBadge
-                    nick={activeAccount?.minecraftNick || 'Player'}
-                    playingOnDevusClient={true}
-                    size="sm"
-                    nickClassName="text-base font-semibold"
-                  />
-                  <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 shrink-0">
-                    {lang === 'pl' ? 'Zawsze założona' : 'Locked ON'}
-                  </span>
-                </div>
-                <p className="mt-1 text-xs font-mono text-violet-400 truncate">
-                  {lang === 'pl' ? 'Aktywna na stałe koło nicku' : 'Permanently bound to nick'}
                 </p>
               </div>
               <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0e0e16] p-4">
@@ -1250,7 +1301,41 @@ export const DevusLauncherView: React.FC = () => {
                       .replace(/^-+|-+$/g, '') || 'custom'}
                     /
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {editingProfileId &&
+                      profiles.length > 1 &&
+                      (() => {
+                        const editedProf = profiles.find((p) => p.id === editingProfileId);
+                        if (!editedProf) return null;
+                        return confirmDeleteProfileKey === `edit:${editedProf.id}` ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={deletingProfileId === editedProf.id}
+                              onClick={() => handleDeleteProfile(editedProf)}
+                              className="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-xs font-semibold text-white"
+                            >
+                              {lang === 'pl' ? 'Potwierdź usunięcie' : 'Confirm delete'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteProfileKey(null)}
+                              className="px-3 py-2 rounded-lg border border-zinc-700 text-xs text-zinc-300 hover:text-white"
+                            >
+                              {t('cancel')}
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteProfileKey(`edit:${editedProf.id}`)}
+                            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-500/40 bg-rose-950/30 hover:bg-rose-950/60 text-xs font-medium text-rose-300"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{lang === 'pl' ? 'Usuń profil' : 'Delete Profile'}</span>
+                          </button>
+                        );
+                      })()}
                     <button
                       type="button"
                       onClick={() => {
@@ -1383,13 +1468,43 @@ export const DevusLauncherView: React.FC = () => {
                         )}
                       </div>
 
-                      {profiles.length > 1 && (
+                      {confirmDeleteProfileKey === `card:${prof.id}` ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={deletingProfileId === prof.id}
+                            onClick={() => handleDeleteProfile(prof)}
+                            className="px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-xs font-semibold text-white"
+                          >
+                            {lang === 'pl' ? 'Potwierdź' : 'Confirm'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteProfileKey(null)}
+                            className="px-2 py-1 rounded-md border border-zinc-700 text-xs text-zinc-300 hover:text-white"
+                          >
+                            {t('cancel')}
+                          </button>
+                        </div>
+                      ) : (
                         <button
-                          onClick={() => deleteProfile(prof.id)}
+                          type="button"
+                          disabled={profiles.length <= 1 || deletingProfileId === prof.id}
+                          onClick={() => setConfirmDeleteProfileKey(`card:${prof.id}`)}
+                          title={
+                            profiles.length <= 1
+                              ? lang === 'pl'
+                                ? 'Nie można usunąć ostatniego profilu'
+                                : 'Cannot delete the last remaining profile'
+                              : lang === 'pl'
+                              ? `Usuń profil ${prof.name}`
+                              : `Delete profile ${prof.name}`
+                          }
                           aria-label={`Delete ${prof.name}`}
-                          className="text-rose-400 hover:text-rose-300"
+                          className="flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-500/30 bg-rose-950/20 hover:bg-rose-950/50 text-rose-400 hover:text-rose-300 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{lang === 'pl' ? 'Usuń profil' : 'Delete'}</span>
                         </button>
                       )}
                     </div>

@@ -2,7 +2,6 @@ import React from 'react';
 import { DevusAdminView } from './components/DevusAdminView';
 import { DevusClientView } from './components/DevusClientView';
 import { DevusLauncherView } from './components/DevusLauncherView';
-import { DevusNickBadge } from './components/DevusNickBadge';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { DevusEcosystemProvider, useDevusEcosystem } from './context/DevusEcosystemContext';
 import type { EcosystemApp } from './shared/types';
@@ -14,7 +13,6 @@ function DevusShell() {
     activeApp,
     setActiveApp,
     lang,
-    activeAccount,
     standaloneLauncherMode,
   } = useDevusEcosystem();
 
@@ -120,21 +118,6 @@ function DevusShell() {
           />
           <span>DEVUS</span>
         </a>
-
-        {/* Zone 3: 1 Primary Status Pill (Active Nick + Permanent Devus Badge) */}
-        <div className="shrink-0">
-          <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-800 dark:text-zinc-200 whitespace-nowrap shrink-0">
-            {activeAccount ? (
-              <DevusNickBadge
-                nick={activeAccount.minecraftNick}
-                playingOnDevusClient={true}
-                size="xs"
-              />
-            ) : (
-              <span>Devus Client</span>
-            )}
-          </div>
-        </div>
       </header>
 
       {/* Active Component Viewport */}
