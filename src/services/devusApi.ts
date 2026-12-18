@@ -205,22 +205,30 @@ class DevusApiClient {
     });
   }
 
-  saveCosmeticStudioItem(item: Partial<CosmeticItem>): Promise<{ cosmetic: CosmeticItem; cosmetics: CosmeticItem[] }> {
+  saveCosmeticStudioItem(
+    item: Partial<CosmeticItem>
+  ): Promise<{ cosmetic: CosmeticItem; cosmetics: CosmeticItem[]; collections?: CosmeticCollection[] }> {
     return this.request('/api/v1/cosmetics', {
       method: 'POST',
       body: JSON.stringify(item),
     });
   }
 
-  deleteCosmetic(id: string): Promise<{ cosmetics: CosmeticItem[] }> {
+  deleteCosmetic(id: string): Promise<{ cosmetics: CosmeticItem[]; collections?: CosmeticCollection[] }> {
     return this.request(`/api/v1/cosmetics/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
-  createCollection(payload: Partial<CosmeticCollection>): Promise<{ collections: CosmeticCollection[] }> {
+  createCollection(
+    payload: Partial<CosmeticCollection>
+  ): Promise<{ collection: CosmeticCollection; collections: CosmeticCollection[]; cosmetics?: CosmeticItem[] }> {
     return this.request('/api/v1/collections', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  }
+
+  deleteCollection(id: string): Promise<{ collections: CosmeticCollection[]; cosmetics?: CosmeticItem[] }> {
+    return this.request(`/api/v1/collections/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
   saveProfile(profile: Partial<ClientProfile>): Promise<{ profile: ClientProfile; profiles: ClientProfile[] }> {
@@ -370,6 +378,8 @@ class DevusApiClient {
       sseListeners: number;
     };
     accounts: DevusAccount[];
+    cosmetics: CosmeticItem[];
+    collections: CosmeticCollection[];
     auditLogs: Array<{
       id: string;
       actorNick: string;
@@ -383,6 +393,24 @@ class DevusApiClient {
     versions: MinecraftVersionRecord[];
   }> {
     return this.request('/api/v1/admin/overview');
+  }
+
+  adminCreateUser(payload: {
+    minecraftNick: string;
+    gamertag?: string;
+    role?: AdminRole;
+    skinPreset?: DevusAccount['skinPreset'];
+  }): Promise<{ account: DevusAccount; accounts: DevusAccount[]; auditLogs: unknown[] }> {
+    return this.request('/api/v1/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  adminDeleteUser(accountId: string): Promise<{ accounts: DevusAccount[]; auditLogs: unknown[] }> {
+    return this.request(`/api/v1/admin/users/${encodeURIComponent(accountId)}`, {
+      method: 'DELETE',
+    });
   }
 
   adminGrantOrRevokeCosmetic(
@@ -422,6 +450,12 @@ class DevusApiClient {
   adminToggleRollback(releaseId: string): Promise<{ releases: ReleaseRecord[]; auditLogs: unknown[] }> {
     return this.request(`/api/v1/admin/releases/${encodeURIComponent(releaseId)}/rollback`, {
       method: 'POST',
+    });
+  }
+
+  adminDeleteRelease(releaseId: string): Promise<{ releases: ReleaseRecord[]; auditLogs: unknown[] }> {
+    return this.request(`/api/v1/admin/releases/${encodeURIComponent(releaseId)}`, {
+      method: 'DELETE',
     });
   }
 

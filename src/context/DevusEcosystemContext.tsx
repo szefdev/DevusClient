@@ -83,7 +83,8 @@ interface EcosystemContextValue {
   unlockCosmetic: (cosmeticId: string) => Promise<void>;
   saveCosmeticItem: (item: Partial<CosmeticItem>) => Promise<CosmeticItem>;
   deleteCosmeticItem: (id: string) => Promise<void>;
-  createCollection: (col: Partial<CosmeticCollection>) => Promise<void>;
+  createCollection: (col: Partial<CosmeticCollection>) => Promise<CosmeticCollection>;
+  deleteCollection: (id: string) => Promise<void>;
   saveProfile: (profile: Partial<ClientProfile>) => Promise<void>;
   deleteProfile: (id: string) => Promise<void>;
   installModrinthMod: (payload: {
@@ -458,6 +459,7 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
     async (item: Partial<CosmeticItem>) => {
       const resp = await devusApi.saveCosmeticStudioItem(item);
       setCosmetics(resp.cosmetics);
+      if (resp.collections) setCollections(resp.collections);
       await refreshAll();
       return resp.cosmetic;
     },
@@ -468,15 +470,32 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
     async (id: string) => {
       const resp = await devusApi.deleteCosmetic(id);
       setCosmetics(resp.cosmetics);
+      if (resp.collections) setCollections(resp.collections);
       await refreshAll();
     },
     [refreshAll]
   );
 
-  const createCollection = useCallback(async (col: Partial<CosmeticCollection>) => {
-    const resp = await devusApi.createCollection(col);
-    setCollections(resp.collections);
-  }, []);
+  const createCollection = useCallback(
+    async (col: Partial<CosmeticCollection>) => {
+      const resp = await devusApi.createCollection(col);
+      setCollections(resp.collections);
+      if (resp.cosmetics) setCosmetics(resp.cosmetics);
+      await refreshAll();
+      return resp.collection;
+    },
+    [refreshAll]
+  );
+
+  const deleteCollection = useCallback(
+    async (id: string) => {
+      const resp = await devusApi.deleteCollection(id);
+      setCollections(resp.collections);
+      if (resp.cosmetics) setCosmetics(resp.cosmetics);
+      await refreshAll();
+    },
+    [refreshAll]
+  );
 
   const saveProfile = useCallback(async (profile: Partial<ClientProfile>) => {
     const resp = await devusApi.saveProfile(profile);
@@ -633,6 +652,7 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
     saveCosmeticItem,
     deleteCosmeticItem,
     createCollection,
+    deleteCollection,
     saveProfile,
     deleteProfile,
     installModrinthMod,

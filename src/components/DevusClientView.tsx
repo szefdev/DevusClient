@@ -289,13 +289,16 @@ export const DevusClientView: React.FC = () => {
                       {lang === 'pl' ? 'Eksportuj config/devus-client.json' : 'Export config/devus-client.json'}
                     </span>
                   </button>
-                  <button
-                    onClick={() => setActiveApp('studio')}
-                    className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-zinc-700 hover:border-violet-500 bg-zinc-900 text-sm font-medium text-zinc-100"
-                  >
-                    <Sparkles className="w-4 h-4 text-violet-400" />
-                    <span>Cosmetics Studio</span>
-                  </button>
+                  {activeAccount &&
+                    ['Owner', 'Administrator', 'Developer', 'Cosmetics Manager'].includes(activeAccount.role) && (
+                      <button
+                        onClick={() => setActiveApp('studio')}
+                        className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-zinc-700 hover:border-violet-500 bg-zinc-900 text-sm font-medium text-zinc-100"
+                      >
+                        <Sparkles className="w-4 h-4 text-violet-400" />
+                        <span>Cosmetics Studio</span>
+                      </button>
+                    )}
                 </div>
               </div>
 

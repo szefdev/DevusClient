@@ -32,7 +32,7 @@
         "cos-wings-crystal-seraph"
       ],
       "createdAt": "2026-11-15T10:00:00Z",
-      "lastLoginAt": "2026-12-17T18:22:27.850Z"
+      "lastLoginAt": "2026-12-17T18:33:08.325Z"
     },
     {
       "id": "acc-ms-player",
@@ -60,7 +60,7 @@
         "cos-cape-amethyst-classic"
       ],
       "createdAt": "2026-12-02T14:20:00Z",
-      "lastLoginAt": "2026-12-16T16:10:39.640Z"
+      "lastLoginAt": "2026-12-17T18:33:08.291Z"
     },
     {
       "id": "acc-cosmetics-mgr",
@@ -113,8 +113,8 @@
         "cos-cape-void-monarch",
         "cos-wings-crystal-seraph"
       ],
-      "syncRevision": 1,
-      "lastSyncedAt": "2026-12-17T18:22:27.850Z",
+      "syncRevision": 4,
+      "lastSyncedAt": "2026-12-17T18:33:08.521Z",
       "boundDeviceIds": [
         "devus-desktop-primary",
         "smoke-test"
@@ -136,8 +136,8 @@
       "favoriteCosmeticIds": [
         "cos-cape-amethyst-classic"
       ],
-      "syncRevision": 1,
-      "lastSyncedAt": "2026-12-16T16:10:39.640Z",
+      "syncRevision": 3,
+      "lastSyncedAt": "2026-12-17T18:33:08.521Z",
       "boundDeviceIds": [
         "devus-desktop-primary",
         "verify-device"
@@ -159,7 +159,7 @@
         "cos-wings-cyber-neon"
       ],
       "syncRevision": 1,
-      "lastSyncedAt": "2026-12-15T22:00:00Z",
+      "lastSyncedAt": "2026-12-17T18:33:08.521Z",
       "boundDeviceIds": [
         "devus-desktop-primary"
       ]
@@ -3365,6 +3365,69 @@
   ],
   "auditLogs": [
     {
+      "id": "aud-1797532388525-2637",
+      "actorNick": "PolskiSzefDev",
+      "actorRole": "Owner",
+      "action": "COLLECTION_DELETED",
+      "target": "col-b79b41",
+      "details": "Removed SmokeTestCol",
+      "timestamp": "2026-12-17T18:33:08.525Z"
+    },
+    {
+      "id": "aud-1797532388521-36f2",
+      "actorNick": "PolskiSzefDev",
+      "actorRole": "Owner",
+      "action": "COSMETIC_DELETED",
+      "target": "cos-capes-035c50",
+      "details": "Removed SmokeTestCape",
+      "timestamp": "2026-12-17T18:33:08.521Z"
+    },
+    {
+      "id": "aud-1797532388514-adc5",
+      "actorNick": "PolskiSzefDev",
+      "actorRole": "Owner",
+      "action": "USER_DELETED",
+      "target": "SmokeTester99",
+      "details": "Removed account acc-9ae5bd39",
+      "timestamp": "2026-12-17T18:33:08.514Z"
+    },
+    {
+      "id": "aud-1797532388508-3cdc",
+      "actorNick": "PolskiSzefDev",
+      "actorRole": "Owner",
+      "action": "USER_CREATED",
+      "target": "SmokeTester99",
+      "details": "Created account role=Player, uuid=8aeb2eb005191f50292148c678943c69",
+      "timestamp": "2026-12-17T18:33:08.508Z"
+    },
+    {
+      "id": "aud-1797532388344-58c6",
+      "actorNick": "PolskiSzefDev",
+      "actorRole": "Owner",
+      "action": "COSMETIC_GRANTED_UUID",
+      "target": "069a79f444e94726a5befca90e38aaf5",
+      "details": "Bound cos-capes-035c50 on MS account AmethystPvP",
+      "timestamp": "2026-12-17T18:33:08.344Z"
+    },
+    {
+      "id": "aud-1797532388338-e5a5",
+      "actorNick": "PolskiSzefDev",
+      "actorRole": "Owner",
+      "action": "COSMETIC_CREATED",
+      "target": "cos-capes-035c50",
+      "details": "SmokeTestCape (capes, Mythic, published=true)",
+      "timestamp": "2026-12-17T18:33:08.338Z"
+    },
+    {
+      "id": "aud-1797532388331-520a",
+      "actorNick": "PolskiSzefDev",
+      "actorRole": "Owner",
+      "action": "COLLECTION_CREATED",
+      "target": "col-b79b41",
+      "details": "SmokeTestCol",
+      "timestamp": "2026-12-17T18:33:08.332Z"
+    },
+    {
       "id": "aud-1",
       "actorNick": "DevusKacper",
       "actorRole": "Owner",
@@ -3393,6 +3456,36 @@
     }
   ],
   "notifications": [
+    {
+      "id": "notif-1797532388338",
+      "type": "cosmetic",
+      "titlePl": "Nowy kosmetyk: SmokeTestCape",
+      "titleEn": "New Cosmetic: SmokeTestCape",
+      "messagePl": "Dodano SmokeTestCape (Mythic) w Devus Cosmetics Studio.",
+      "messageEn": "Published SmokeTestCape (Mythic) in Devus Cosmetics Studio.",
+      "createdAt": "2026-12-17T18:33:08.338Z",
+      "read": false
+    },
+    {
+      "id": "notif-1797532388325",
+      "type": "cosmetic",
+      "titlePl": "Zalogowano: PolskiSzefDev",
+      "titleEn": "Signed in: PolskiSzefDev",
+      "messagePl": "Zsynchronizowano 6 kosmetyków przypisanych do UUID 8667ba71... (devus-desktop-primary).",
+      "messageEn": "Synced 6 cosmetics bound to UUID 8667ba71... (devus-desktop-primary).",
+      "createdAt": "2026-12-17T18:33:08.325Z",
+      "read": false
+    },
+    {
+      "id": "notif-1797532388291",
+      "type": "cosmetic",
+      "titlePl": "Zalogowano: AmethystPvP",
+      "titleEn": "Signed in: AmethystPvP",
+      "messagePl": "Zsynchronizowano 3 kosmetyków przypisanych do UUID 069a79f4... (devus-desktop-primary).",
+      "messageEn": "Synced 3 cosmetics bound to UUID 069a79f4... (devus-desktop-primary).",
+      "createdAt": "2026-12-17T18:33:08.291Z",
+      "read": false
+    },
     {
       "id": "notif-1797531747850",
       "type": "cosmetic",

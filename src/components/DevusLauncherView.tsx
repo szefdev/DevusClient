@@ -114,6 +114,7 @@ export const DevusLauncherView: React.FC = () => {
     lang,
     t,
     deviceId,
+    accountsPublic,
     activeAccount,
     cosmeticSync,
     cosmetics,
@@ -136,6 +137,7 @@ export const DevusLauncherView: React.FC = () => {
     applyGithubUpdate,
     setActiveApp,
     setClientInGame,
+    loginWithMicrosoft,
     simulateNewDeviceSync,
     equipCosmetic,
     unlockCosmetic,
@@ -2082,12 +2084,15 @@ export const DevusLauncherView: React.FC = () => {
                     {lang === 'pl' ? 'Symuluj nowe urządzenie / reinstalację' : 'Simulate New Device / Reinstall Sync'}
                   </span>
                 </button>
-                <button
-                  onClick={() => setActiveApp('studio')}
-                  className="px-3.5 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold whitespace-nowrap"
-                >
-                  {lang === 'pl' ? 'Otwórz Cosmetics Studio' : 'Open Cosmetics Studio'}
-                </button>
+                {activeAccount &&
+                  ['Owner', 'Administrator', 'Developer', 'Cosmetics Manager'].includes(activeAccount.role) && (
+                    <button
+                      onClick={() => setActiveApp('studio')}
+                      className="px-3.5 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold whitespace-nowrap"
+                    >
+                      {lang === 'pl' ? 'Otwórz Cosmetics Studio' : 'Open Cosmetics Studio'}
+                    </button>
+                  )}
               </div>
             </div>
 
@@ -2313,6 +2318,58 @@ export const DevusLauncherView: React.FC = () => {
                 {t('repoArch')}
               </button>
             </div>
+
+            {/* Active Account & Role Access */}
+            <section className="rounded-xl border border-zinc-800 bg-[#0e0e16] p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-semibold text-base text-white">
+                    {lang === 'pl' ? 'Konto Minecraft / Microsoft & Uprawnienia' : 'Minecraft / Microsoft Account & Role'}
+                  </h2>
+                  <p className="text-xs text-zinc-400">
+                    {lang === 'pl'
+                      ? 'Zakładki Cosmetics Studio oraz Devus Admin są widoczne wyłącznie dla kont z rolą Admin.'
+                      : 'Cosmetics Studio and Devus Admin tabs are visible only to Admin accounts.'}
+                  </p>
+                </div>
+                {activeAccount && (
+                  <span className="px-2.5 py-1 rounded-md border border-violet-500/40 bg-violet-950/30 text-xs font-mono text-violet-200">
+                    {activeAccount.minecraftNick} · {activeAccount.role}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {accountsPublic.map((acc) => {
+                  const isCurrent = activeAccount?.id === acc.id;
+                  return (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      disabled={isCurrent || acc.blocked}
+                      onClick={async () => {
+                        try {
+                          await loginWithMicrosoft({ accountId: acc.id });
+                          notify(
+                            lang === 'pl'
+                              ? `Przełączono na konto ${acc.minecraftNick} (${acc.role}).`
+                              : `Switched to ${acc.minecraftNick} (${acc.role}).`
+                          );
+                        } catch (err) {
+                          notify(err instanceof Error ? err.message : 'Account switch failed');
+                        }
+                      }}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                        isCurrent
+                          ? 'border-violet-500 bg-violet-600/20 text-white'
+                          : 'border-zinc-700 bg-zinc-900 hover:border-violet-500 text-zinc-300 disabled:opacity-40'
+                      }`}
+                    >
+                      {acc.minecraftNick} ({acc.role})
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
 
             {/* RAM & Java */}
             <section className="rounded-xl border border-zinc-800 bg-[#0e0e16] p-5 space-y-4">

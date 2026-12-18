@@ -31,6 +31,21 @@ function DevusShell() {
   const [notifOpen, setNotifOpen] = useState(false);
   const unreadCount = notifications.filter((n) => !n.read).length;
 
+  const canAccessStudio = Boolean(
+    activeAccount && ['Owner', 'Administrator', 'Developer', 'Cosmetics Manager'].includes(activeAccount.role)
+  );
+  const canAccessAdmin = Boolean(
+    activeAccount && ['Owner', 'Administrator', 'Developer'].includes(activeAccount.role)
+  );
+
+  React.useEffect(() => {
+    if (activeApp === 'studio' && !canAccessStudio) {
+      setActiveApp('launcher');
+    } else if (activeApp === 'admin' && !canAccessAdmin) {
+      setActiveApp('launcher');
+    }
+  }, [activeApp, canAccessStudio, canAccessAdmin, setActiveApp]);
+
   if (loading) {
     return (
       <div className="min-h-screen bg-[#07070b] text-zinc-100 flex flex-col items-center justify-center gap-4">
@@ -61,8 +76,8 @@ function DevusShell() {
   const navApps: Array<{ id: EcosystemApp; label: string }> = [
     { id: 'launcher', label: t('ecosystemLauncher') },
     { id: 'client', label: t('ecosystemClient') },
-    { id: 'studio', label: t('ecosystemStudio') },
-    { id: 'admin', label: t('ecosystemAdmin') },
+    ...(canAccessStudio ? [{ id: 'studio' as EcosystemApp, label: t('ecosystemStudio') }] : []),
+    ...(canAccessAdmin ? [{ id: 'admin' as EcosystemApp, label: t('ecosystemAdmin') }] : []),
   ];
 
   return (
@@ -86,7 +101,7 @@ function DevusShell() {
           <span>DEVUS</span>
         </a>
 
-        {/* Zone 2: 4 Clean Single-Line Ecosystem Navigation Links */}
+        {/* Zone 2: Clean Single-Line Ecosystem Navigation Links (Admin & Studio restricted to admins) */}
         <nav className="flex items-center gap-6 overflow-x-auto">
           {navApps.map((app) => {
             const active = activeApp === app.id;
@@ -156,8 +171,8 @@ function DevusShell() {
       {/* Active Component Viewport */}
       {activeApp === 'launcher' && <DevusLauncherView />}
       {activeApp === 'client' && <DevusClientView />}
-      {activeApp === 'studio' && <DevusCosmeticsStudioView />}
-      {activeApp === 'admin' && <DevusAdminView />}
+      {activeApp === 'studio' && canAccessStudio && <DevusCosmeticsStudioView />}
+      {activeApp === 'admin' && canAccessAdmin && <DevusAdminView />}
       <OfflineIndicator lang={lang} />
     </div>
   );
