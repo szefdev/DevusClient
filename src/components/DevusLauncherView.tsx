@@ -5,7 +5,6 @@ import {
   Download,
   ExternalLink,
   FolderOpen,
-  GitBranch,
   Globe,
   HardDrive,
   Home,
@@ -31,7 +30,7 @@ import { devusApi } from '../services/devusApi';
 import { DEFAULT_MODS } from '../shared/catalog';
 import type { ClientProfile, MinecraftVersionRecord, MultiplayerServer } from '../shared/types';
 import { playDevusUiSound } from '../utils/uiSounds';
-import { DEVUS_NICK_BADGE_SRC, DevusNickBadge } from './DevusNickBadge';
+import { DevusNickBadge } from './DevusNickBadge';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ServerJoinOverlay } from './ServerJoinOverlay';
 
@@ -116,7 +115,6 @@ export const DevusLauncherView: React.FC = () => {
     t,
     accountsPublic,
     activeAccount,
-    onlineDevusPlayers,
     profiles,
     activeProfile,
     setActiveProfileId,
@@ -131,11 +129,8 @@ export const DevusLauncherView: React.FC = () => {
     activeServerName,
     setActiveServerName,
     setClientInGame,
-    githubUpdateInfo,
     checkingGithubUpdate,
-    applyingGithubUpdate,
     checkGithubUpdate,
-    applyGithubUpdate,
     loginWithMicrosoft,
     updateDevusPresence,
     refreshAll,
@@ -145,9 +140,15 @@ export const DevusLauncherView: React.FC = () => {
     installCustomMods,
     updateLauncherSettings,
     runVersionAction,
+    addServer,
+    deleteServer,
   } = useDevusEcosystem();
 
   const [joiningServer, setJoiningServer] = useState<MultiplayerServer | null>(null);
+  const [showAddServer, setShowAddServer] = useState(false);
+  const [newServerName, setNewServerName] = useState('');
+  const [newServerAddress, setNewServerAddress] = useState('');
+  const [addingServer, setAddingServer] = useState(false);
 
   const [tab, setTabState] = useState<LauncherTab>(() => {
     try {
@@ -719,7 +720,7 @@ export const DevusLauncherView: React.FC = () => {
               <div className="absolute inset-0 bg-gradient-to-t from-[#07070b] via-[#07070b]/65 to-transparent" />
               <div className="absolute inset-0 flex flex-col justify-end p-6 lg:p-8">
                 <p className="text-xs font-mono text-violet-300 tracking-wider">
-                  DEVUS LAUNCHER 1.0.0 · FABRIC ECOSYSTEM · PLAY DIFFERENT.
+                  DEVUS LAUNCHER {(launcherSettings?.installedLauncherVersion || '1.0.0').toUpperCase()} · FABRIC ECOSYSTEM · PLAY DIFFERENT.
                 </p>
                 <div className="mt-2 flex flex-col md:flex-row md:items-end justify-between gap-6">
                   <div className="flex items-center gap-4">
@@ -812,8 +813,8 @@ export const DevusLauncherView: React.FC = () => {
               </div>
             </div>
 
-            {/* 4-Column Summary Row */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {/* 3-Column Summary Row */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0e0e16] p-4">
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
                   {lang === 'pl' ? 'Aktywne Mody Fabric' : 'Active Fabric Mods'}
@@ -856,67 +857,9 @@ export const DevusLauncherView: React.FC = () => {
                   Mojang: {liveMojangLatest || '1.21.11'} · Fabric: {liveFabricLatest || '0.16.14'}
                 </p>
               </div>
-              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0e0e16] p-4">
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  {lang === 'pl' ? 'GitHub Auto-Updater' : 'GitHub Auto-Updater'}
-                </p>
-                <p className="mt-1 text-lg font-semibold">
-                  v{launcherSettings?.installedLauncherVersion || '1.0.0'} · {launcherSettings?.updateChannel || 'Stable'}
-                </p>
-                <p className="mt-1 text-xs font-mono text-emerald-500 truncate">
-                  {githubUpdateInfo?.updateAvailable
-                    ? `Update v${githubUpdateInfo.latestVersion} ready`
-                    : launcherSettings?.githubRepo
-                    ? `${launcherSettings.githubRepo} · Up to date`
-                    : lang === 'pl'
-                    ? 'Wpisz własne repo poniżej'
-                    : 'Enter repo below'}
-                </p>
-              </div>
             </div>
 
-            {/* Online Players with Devus Client Nick Badge */}
-            <div className="rounded-xl border border-zinc-800 bg-[#0e0e16] p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <img
-                  src={DEVUS_NICK_BADGE_SRC}
-                  alt="Devus Client Badge"
-                  className="w-9 h-9 object-contain shrink-0 drop-shadow-[0_0_10px_rgba(168,85,247,0.75)]"
-                />
-                <div>
-                  <p className="text-sm font-semibold text-white">
-                    {lang === 'pl'
-                      ? 'Gracze z plakietką Devus Client koło nicku'
-                      : 'Players with Devus Client nick badge'}
-                  </p>
-                  <p className="text-xs text-zinc-400">
-                    {lang === 'pl'
-                      ? 'Plakietka Devus jest przypisana na stałe do konta i zawsze widoczna przy nicku.'
-                      : 'The Devus badge is permanently attached to every Devus Client nickname.'}
-                  </p>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {(onlineDevusPlayers.length > 0
-                  ? onlineDevusPlayers
-                  : accountsPublic.map((a) => ({
-                      minecraftUuid: a.minecraftUuid,
-                      minecraftNick: a.minecraftNick,
-                      mcVersion: activeProfile?.minecraftVersion || '1.21.4',
-                    }))
-                ).map((p) => (
-                  <span
-                    key={p.minecraftUuid}
-                    className="inline-flex items-center gap-2 rounded-lg border border-violet-500/40 bg-violet-950/35 px-3 py-1.5 text-xs font-medium text-violet-100"
-                  >
-                    <DevusNickBadge nick={p.minecraftNick} playingOnDevusClient={true} size="xs" />
-                    {p.mcVersion && <span className="font-mono text-[10px] text-zinc-400">{p.mcVersion}</span>}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            {/* Quick Join Multiplayer Servers Strip */}
+            {/* Quick Join Multiplayer Servers (User-Managed) */}
             <div className="rounded-xl border border-zinc-800 bg-[#0e0e16] p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -925,126 +868,120 @@ export const DevusLauncherView: React.FC = () => {
                     {lang === 'pl' ? 'Szybkie dołączanie na serwery Multiplayer' : 'Quick Join Multiplayer Servers'}
                   </h2>
                 </div>
-                {activeServerName && (
-                  <span className="text-xs font-mono text-emerald-400">
-                    {lang === 'pl' ? `Aktywny serwer: ${activeServerName}` : `Connected: ${activeServerName}`}
-                  </span>
-                )}
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                {servers.slice(0, 4).map((srv) => {
-                  const joined = activeServerName === srv.name;
-                  return (
-                    <div
-                      key={srv.id}
-                      className={`rounded-lg border p-3 flex flex-col justify-between gap-2.5 transition-colors ${
-                        joined
-                          ? 'border-emerald-500/50 bg-emerald-950/20'
-                          : 'border-zinc-800 bg-zinc-900/60 hover:border-violet-500/45'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center justify-between gap-2">
-                          <p className="text-xs font-bold text-white truncate">{srv.name}</p>
-                          <span className="text-[10px] font-mono text-emerald-400 shrink-0">{srv.pingMs}ms</span>
-                        </div>
-                        <p className="text-[11px] font-mono text-zinc-400 truncate">{srv.address}</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setJoiningServer(srv)}
-                        className="w-full flex items-center justify-center gap-1.5 rounded-md bg-violet-600 hover:bg-violet-500 py-1.5 text-xs font-semibold text-white transition-colors"
-                      >
-                        <Play className="w-3 h-3 fill-current" />
-                        <span>{joined ? (lang === 'pl' ? 'Połączono' : 'Rejoin') : lang === 'pl' ? 'Dołącz' : 'Join'}</span>
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* GitHub Releases Auto-Updater Bar */}
-            <div className="rounded-xl border border-zinc-800 bg-[#0e0e16] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-              <div className="flex items-start gap-3">
-                <GitBranch className="w-5 h-5 text-violet-400 shrink-0 mt-0.5" />
-                <div>
-                  <p className="text-sm font-semibold text-white">
-                    {githubUpdateInfo?.updateAvailable
-                      ? lang === 'pl'
-                        ? `Wykryto nowe wydanie na GitHub: v${githubUpdateInfo.latestVersion}`
-                        : `New GitHub Release Detected: v${githubUpdateInfo.latestVersion}`
-                      : lang === 'pl'
-                      ? `Devus Launcher v${launcherSettings?.installedLauncherVersion || '1.0.0'} jest aktualny`
-                      : `Devus Launcher v${launcherSettings?.installedLauncherVersion || '1.0.0'} is up to date`}
-                  </p>
-                  <p className="text-xs text-zinc-400 mt-0.5">
-                    Repo:{' '}
-                    <span className="font-mono text-zinc-300">
-                      {launcherSettings?.githubRepo || (lang === 'pl' ? 'nie wpisano (wpisz owner/repo obok)' : 'not set')}
-                    </span>{' '}
-                    · Tag: <span className="font-mono text-violet-300">{githubUpdateInfo?.releaseTag || 'launcher-v1.0.0'}</span>
-                  </p>
+                <div className="flex items-center gap-2">
+                  {activeServerName && (
+                    <span className="text-xs font-mono text-emerald-400">
+                      {lang === 'pl' ? `Aktywny serwer: ${activeServerName}` : `Connected: ${activeServerName}`}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowAddServer((v) => !v)}
+                    className="flex items-center gap-1.5 rounded-lg border border-zinc-700 hover:border-violet-500 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-100 transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-violet-400" />
+                    <span>{lang === 'pl' ? 'Dodaj serwer' : 'Add Server'}</span>
+                  </button>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                <input
-                  value={launcherSettings?.githubRepo || ''}
-                  onChange={(e) => updateLauncherSettings({ githubRepo: e.target.value })}
-                  placeholder="owner/repo"
-                  aria-label="GitHub repository (owner/repo)"
-                  className="w-52 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500"
-                />
-                <button
-                  onClick={async () => {
-                    const repo = (launcherSettings?.githubRepo || '').trim();
-                    if (!repo) {
+
+              {(showAddServer || servers.length === 0) && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!newServerName.trim() || !newServerAddress.trim()) return;
+                    setAddingServer(true);
+                    try {
+                      await addServer({
+                        name: newServerName.trim(),
+                        address: newServerAddress.trim(),
+                        favorite: true,
+                      });
+                      setNewServerName('');
+                      setNewServerAddress('');
+                      setShowAddServer(false);
                       notify(
                         lang === 'pl'
-                          ? 'Wpisz swoje repozytorium GitHub (owner/repo), aby sprawdzić aktualizacje.'
-                          : 'Enter your GitHub repository (owner/repo) to check for releases.'
+                          ? 'Dodano serwer do Szybkiego dołączania.'
+                          : 'Added server to Quick Join.'
                       );
-                      return;
-                    }
-                    const res = await checkGithubUpdate(repo);
-                    if (res) {
-                      notify(
-                        res.updateAvailable
-                          ? lang === 'pl'
-                            ? `Znaleziono nową wersję v${res.latestVersion} na GitHub!`
-                            : `Found new release v${res.latestVersion} on GitHub!`
-                          : lang === 'pl'
-                          ? `Devus Launcher (v${res.currentVersion}) jest aktualny.`
-                          : `Devus Launcher (v${res.currentVersion}) is up to date.`
-                      );
-                    } else {
-                      notify(lang === 'pl' ? 'Niepoprawny format repozytorium (użyj owner/repo).' : 'Invalid repository format (expected owner/repo).');
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : 'Nie udało się dodać serwera.');
+                    } finally {
+                      setAddingServer(false);
                     }
                   }}
-                  disabled={checkingGithubUpdate}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-700 hover:border-violet-500 text-xs font-semibold text-zinc-200"
+                  className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-3 flex flex-wrap items-center gap-2.5"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${checkingGithubUpdate ? 'animate-spin' : ''}`} />
-                  <span>{lang === 'pl' ? 'Sprawdź GitHub' : 'Check GitHub'}</span>
-                </button>
-                {githubUpdateInfo?.updateAvailable && (
+                  <input
+                    value={newServerName}
+                    onChange={(e) => setNewServerName(e.target.value)}
+                    placeholder={lang === 'pl' ? 'Nazwa serwera (np. Mój Serwer)' : 'Server name'}
+                    className="flex-1 min-w-[160px] rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white placeholder:text-zinc-500"
+                  />
+                  <input
+                    value={newServerAddress}
+                    onChange={(e) => setNewServerAddress(e.target.value)}
+                    placeholder={lang === 'pl' ? 'Adres IP (np. play.mojserwer.pl)' : 'Server IP address'}
+                    className="flex-1 min-w-[180px] rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs font-mono text-white placeholder:text-zinc-500"
+                  />
                   <button
-                    onClick={async () => {
-                      await applyGithubUpdate();
-                      notify(
-                        lang === 'pl'
-                          ? `Zaktualizowano Devus Launcher do v${githubUpdateInfo.latestVersion}!`
-                          : `Updated Devus Launcher to v${githubUpdateInfo.latestVersion}!`
-                      );
-                    }}
-                    disabled={applyingGithubUpdate}
-                    className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+                    type="submit"
+                    disabled={addingServer || !newServerName.trim() || !newServerAddress.trim()}
+                    className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors"
                   >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>{applyingGithubUpdate ? 'Updating...' : lang === 'pl' ? 'Aktualizuj teraz' : 'Install Update'}</span>
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{lang === 'pl' ? 'Dodaj serwer' : 'Add Server'}</span>
                   </button>
-                )}
-              </div>
+                </form>
+              )}
+
+              {servers.length === 0 ? (
+                <p className="text-xs text-zinc-400">
+                  {lang === 'pl'
+                    ? 'Nie dodałeś jeszcze żadnego serwera. Wpisz nazwę oraz IP powyżej, aby zapisać serwer i dołączać z animacją.'
+                    : 'No servers added yet. Enter a name and IP above to save your own servers and join with animation.'}
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {servers.map((srv) => {
+                    const joined = activeServerName === srv.name;
+                    return (
+                      <div
+                        key={srv.id}
+                        className={`rounded-lg border p-3 flex flex-col justify-between gap-2.5 transition-colors ${
+                          joined
+                            ? 'border-emerald-500/50 bg-emerald-950/20'
+                            : 'border-zinc-800 bg-zinc-900/60 hover:border-violet-500/45'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-bold text-white truncate">{srv.name}</p>
+                            <button
+                              type="button"
+                              onClick={() => deleteServer(srv.id)}
+                              title={lang === 'pl' ? 'Usuń serwer' : 'Remove server'}
+                              className="text-zinc-500 hover:text-rose-400 shrink-0 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <p className="text-[11px] font-mono text-zinc-400 truncate mt-0.5">{srv.address}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setJoiningServer(srv)}
+                          className="w-full flex items-center justify-center gap-1.5 rounded-md bg-violet-600 hover:bg-violet-500 py-1.5 text-xs font-semibold text-white transition-colors"
+                        >
+                          <Play className="w-3 h-3 fill-current" />
+                          <span>{joined ? (lang === 'pl' ? 'Połączono' : 'Rejoin') : lang === 'pl' ? 'Dołącz' : 'Join'}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
 
@@ -1642,6 +1579,14 @@ export const DevusLauncherView: React.FC = () => {
                   <LinkIcon className="w-3.5 h-3.5 text-violet-400" />
                   <span>{lang === 'pl' ? 'Dodaj z linku / ID' : 'Add via URL / Slug'}</span>
                 </button>
+                <a
+                  href="/api/v1/mod/devus-client.jar"
+                  download="devus-client-1.0.0.jar"
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-700 hover:border-violet-500 text-xs font-semibold text-zinc-200"
+                >
+                  <Download className="w-3.5 h-3.5 text-violet-400" />
+                  <span>{lang === 'pl' ? 'Mod Devus (.jar)' : 'Devus Mod (.jar)'}</span>
+                </a>
                 {window.devusDesktop?.openInstanceFolder && (
                   <button
                     type="button"

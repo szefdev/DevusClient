@@ -60,6 +60,7 @@ async function resolveLauncherTarget() {
   if (bundledDir) {
     process.env.DEVUS_EMBEDDED = '1';
     process.env.NODE_ENV = 'production';
+    process.env.DEVUS_APP_VERSION = app.getVersion();
     const dataDir = path.join(app.getPath('userData'), 'data');
     process.env.DEVUS_DATA_DIR = dataDir;
     const { startServer } = require(path.join(bundledDir, 'server.cjs'));
@@ -679,6 +680,15 @@ if (!gotLock) {
       );
       mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
     });
+
+    try {
+      await mainWindow.webContents.session.clearCache();
+      await mainWindow.webContents.session.clearStorageData({
+        storages: ['serviceworkers', 'cachestorage'],
+      });
+    } catch {
+      // Ignore cache clear failure
+    }
 
     mainWindow.loadURL(launcherUrl);
 

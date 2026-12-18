@@ -439,48 +439,4 @@ export const INITIAL_WORLDS: SingleplayerWorld[] = [
   },
 ];
 
-export const INITIAL_SERVERS: MultiplayerServer[] = [
-  {
-    id: 'srv-devus-eu',
-    name: 'Devus Network EU',
-    address: 'play.devus.gg',
-    motd: 'DEVUS CLIENT OFFICIAL · PRACTICE & DUELS [1.21.4 - 26.2]',
-    playersOnline: 1428,
-    playersMax: 2500,
-    pingMs: 18,
-    favorite: true,
-    lastJoined: '2026-12-16 07:30',
-  },
-  {
-    id: 'srv-hypixel',
-    name: 'Hypixel Network',
-    address: 'mc.hypixel.net',
-    motd: 'Hypixel Network [1.8 - 1.21] · SkyBlock & BedWars',
-    playersOnline: 38410,
-    playersMax: 200000,
-    pingMs: 92,
-    favorite: true,
-    lastJoined: '2026-12-14 20:10',
-  },
-  {
-    id: 'srv-minemen',
-    name: 'Minemen Club EU',
-    address: 'eu.minemen.club',
-    motd: 'Competitive PvP Practice · Ranked Season',
-    playersOnline: 912,
-    playersMax: 3000,
-    pingMs: 24,
-    favorite: false,
-    lastJoined: '2026-12-12 17:45',
-  },
-  {
-    id: 'srv-vanilla-smp',
-    name: 'Amethyst SMP',
-    address: 'smp.amethystcraft.pl',
-    motd: 'Polski Serwer Survival + Fabric Voice Chat',
-    playersOnline: 84,
-    playersMax: 150,
-    pingMs: 14,
-    favorite: true,
-  },
-];
+export const INITIAL_SERVERS: MultiplayerServer[] = [];

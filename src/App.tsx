@@ -13,7 +13,6 @@ function DevusShell() {
     error,
     activeApp,
     setActiveApp,
-    t,
     lang,
     activeAccount,
     standaloneLauncherMode,
@@ -101,14 +100,9 @@ function DevusShell() {
     );
   }
 
-  const navApps: Array<{ id: EcosystemApp; label: string }> = [
-    { id: 'launcher', label: t('ecosystemLauncher') },
-    { id: 'client', label: t('ecosystemClient') },
-  ];
-
   return (
     <div className="h-screen flex flex-col bg-[#07070b] text-zinc-100 overflow-hidden">
-      {/* Strict 3-Zone Top Bar Contract */}
+      {/* Clean Top Bar without Navigation Tabs */}
       <header className="shrink-0 h-14 border-b border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-[#090910] px-6 flex items-center justify-between gap-8">
         {/* Zone 1: Single-line Brand Wordmark */}
         <a
@@ -126,26 +120,6 @@ function DevusShell() {
           />
           <span>DEVUS</span>
         </a>
-
-        {/* Zone 2: Clean Single-Line Ecosystem Navigation Links */}
-        <nav className="flex items-center gap-6 overflow-x-auto">
-          {navApps.map((app) => {
-            const active = activeApp === app.id;
-            return (
-              <button
-                key={app.id}
-                onClick={() => setActiveApp(app.id)}
-                className={`py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                  active
-                    ? 'text-violet-600 dark:text-violet-300 border-violet-500'
-                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 border-transparent'
-                }`}
-              >
-                {app.label}
-              </button>
-            );
-          })}
-        </nav>
 
         {/* Zone 3: 1 Primary Status Pill (Active Nick + Permanent Devus Badge) */}
         <div className="shrink-0">

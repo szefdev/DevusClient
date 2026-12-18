@@ -119,7 +119,6 @@ interface EcosystemContextValue {
 const DevusContext = createContext<EcosystemContextValue | null>(null);
 
 const UI_PREFS_KEY = 'devus_ui_prefs_v1';
-const VALID_BOOT_APPS: EcosystemApp[] = ['launcher', 'client'];
 
 export function DevusEcosystemProvider({ children }: { children: React.ReactNode }) {
   const savedPrefs = useMemo(() => {
@@ -142,10 +141,7 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeApp, setActiveAppState] = useState<EcosystemApp>(() => {
-    if (standaloneLauncherMode) return 'launcher';
-    return savedPrefs.activeApp && VALID_BOOT_APPS.includes(savedPrefs.activeApp) ? savedPrefs.activeApp : 'launcher';
-  });
+  const [activeApp, setActiveAppState] = useState<EcosystemApp>('launcher');
   const [deviceId, setDeviceId] = useState<string>(savedPrefs.deviceId || 'devus-desktop-primary');
   const [compatibility, setCompatibility] = useState<ComponentVersionManifest | null>(null);
   const [accountsPublic, setAccountsPublic] = useState<EcosystemStateResponse['accountsPublic']>([]);

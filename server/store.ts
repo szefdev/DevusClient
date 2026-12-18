@@ -262,7 +262,7 @@ function createSeedDatabase(): DevusDatabase {
       autoIntegrityCheck: true,
       updateChannel: 'Stable',
       githubRepo: process.env.DEVUS_GITHUB_REPO || '',
-      installedLauncherVersion: '1.0.0',
+      installedLauncherVersion: process.env.DEVUS_APP_VERSION?.trim() || '1.0.0',
       language: 'pl',
       theme: 'devus-obsidian',
       launchOnStartup: false,
@@ -359,9 +359,15 @@ export function loadDatabase(): DevusDatabase {
       if (typeof db.launcherSettings.githubRepo !== 'string') {
         db.launcherSettings.githubRepo = process.env.DEVUS_GITHUB_REPO || '';
       }
-      if (!db.launcherSettings.installedLauncherVersion) {
+      if (process.env.DEVUS_APP_VERSION?.trim()) {
+        db.launcherSettings.installedLauncherVersion = process.env.DEVUS_APP_VERSION.trim();
+      } else if (!db.launcherSettings.installedLauncherVersion) {
         db.launcherSettings.installedLauncherVersion = '1.0.0';
       }
+      const legacySeedServerIds = new Set(['srv-devus-eu', 'srv-hypixel', 'srv-minemen', 'srv-vanilla-smp']);
+      db.servers = Array.isArray(db.servers)
+        ? db.servers.filter((s) => !legacySeedServerIds.has(s.id))
+        : [];
       if (
         !db.launcherSettings.minecraftDir ||
         db.launcherSettings.minecraftDir === '~/.devus/minecraft'

@@ -34,17 +34,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Build Embedded Frontend & Backend Bundle
-        shell: bash
-        run: |
-          npm install
-          npm run build
-          rm -rf desktop/electron/app-dist
-          mkdir -p desktop/electron/app-dist
-          npx esbuild server.ts --bundle --platform=node --format=cjs --outfile=desktop/electron/app-dist/server.cjs --external:vite
-          cp -r dist desktop/electron/app-dist/dist
       - name: Normalize Release Version from Tag
-        working-directory: desktop/electron
         shell: bash
         env:
           RAW_TAG: ${{ github.event.release.tag_name || github.ref_name }}
@@ -52,19 +42,24 @@ jobs:
           node -e '
             const fs = require("fs");
             const raw = (process.env.RAW_TAG || "").replace(/^refs\/tags\//, "").replace(/^v/i, "").trim();
-            let ver = "1.0.0";
-            if (/^\d+\.\d+\.\d+([-.][0-9A-Za-z.]+)?$/.test(raw)) {
-              ver = raw;
-            } else if (/^\d+\.\d+$/.test(raw)) {
-              ver = raw + ".0";
-            } else if (/^\d+$/.test(raw)) {
-              ver = raw + ".0.0";
+            const m = raw.match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?([-.][0-9A-Za-z.]+)?$/);
+            const ver = m ? `${m[1]}.${m[2] ?? "0"}.${m[3] ?? "0"}${m[4] ?? ""}` : "1.0.0";
+            for (const pkgPath of ["package.json", "desktop/electron/package.json"]) {
+              const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+              pkg.version = ver;
+              fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
             }
-            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            pkg.version = ver;
-            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
-            console.log("Electron package version set to:", ver);
+            console.log("Normalized release version set to:", ver);
           '
+      - name: Build Embedded Frontend & Backend Bundle
+        shell: bash
+        run: |
+          npm install
+          rm -rf dist dev-dist desktop/electron/app-dist release-artifacts
+          npm run build
+          mkdir -p desktop/electron/app-dist
+          npx esbuild server.ts --bundle --platform=node --format=cjs --outfile=desktop/electron/app-dist/server.cjs --external:vite
+          cp -r dist desktop/electron/app-dist/dist
       - name: Install Electron & Build Installer
         working-directory: desktop/electron
         run: npm install && npm run ${{ matrix.script }}
