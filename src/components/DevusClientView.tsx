@@ -4,22 +4,32 @@ import {
   Download,
   FolderOpen,
   Gamepad2,
+  Globe,
   LayoutGrid,
+  Lock,
+  MessageSquare,
   Move,
   Package,
   Palette,
+  Play,
+  Plus,
+  Radio,
   Settings,
   Sliders,
   Sparkles,
+  Tag,
+  Trash2,
+  Users,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { useDevusEcosystem } from '../context/DevusEcosystemContext';
-import type { CosmeticCategory, CosmeticItem, DevusModule, ModuleCategory } from '../shared/types';
+import type { DevusModule, ModuleCategory, MultiplayerServer } from '../shared/types';
 import { playDevusUiSound } from '../utils/uiSounds';
-import { MinecraftCharacter3D } from './MinecraftCharacter3D';
+import { DEVUS_NICK_BADGE_SRC, DevusNickBadge } from './DevusNickBadge';
+import { ServerJoinOverlay, type ServerJoinAnimationStyle } from './ServerJoinOverlay';
 
-type ModViewTab = 'overview' | 'modules' | 'hud-editor' | 'settings';
+type ModViewTab = 'overview' | 'servers' | 'modules' | 'hud-editor' | 'settings';
 
 const CATEGORIES: ModuleCategory[] = [
   'CAMERA',
@@ -37,13 +47,20 @@ export const DevusClientView: React.FC = () => {
     lang,
     t,
     activeAccount,
-    cosmeticSync,
+    onlineDevusPlayers,
     activeProfile,
-    cosmetics,
     modules,
     updateModules,
     clientSettings,
     updateClientSettings,
+    updateDevusPresence,
+    servers,
+    addServer,
+    deleteServer,
+    activeServerName,
+    setActiveServerName,
+    clientInGame,
+    setClientInGame,
     setActiveApp,
   } = useDevusEcosystem();
 
@@ -53,17 +70,12 @@ export const DevusClientView: React.FC = () => {
   const [expandedModId, setExpandedModId] = useState<string | null>(null);
   const [capturingKeyFor, setCapturingKeyFor] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [joiningServer, setJoiningServer] = useState<MultiplayerServer | null>(null);
+  const [newServerName, setNewServerName] = useState('');
+  const [newServerAddr, setNewServerAddr] = useState('');
+  const [addingServer, setAddingServer] = useState(false);
 
-  const equippedIds = cosmeticSync?.equippedCosmetics || activeAccount?.equippedCosmetics || {};
-
-  const resolvedEquipped = useMemo(() => {
-    const out: Partial<Record<CosmeticCategory, CosmeticItem | null>> = {};
-    for (const cat of ['capes', 'hats', 'auras', 'wings', 'particles'] as CosmeticCategory[]) {
-      const id = equippedIds[cat];
-      out[cat] = id ? cosmetics.find((c) => c.id === id) || null : null;
-    }
-    return out;
-  }, [equippedIds, cosmetics]);
+  const joinAnimStyle: ServerJoinAnimationStyle = clientSettings?.serverJoinAnimation || 'obsidian-warp';
 
   const filteredModules = useMemo(() => {
     return modules.filter((m) => {
@@ -102,7 +114,7 @@ export const DevusClientView: React.FC = () => {
   const resetAllModules = async () => {
     const next = modules.map((m) => ({
       ...m,
-      enabled: ['hud-fps', 'hud-ping', 'hud-coords', 'perf-fps-boost', 'social-cosmetics'].includes(m.id),
+      enabled: ['hud-fps', 'hud-ping', 'hud-coords', 'perf-fps-opt', 'soc-friends'].includes(m.id),
     }));
     await updateModules(next);
     setStatusBanner(
@@ -133,6 +145,13 @@ export const DevusClientView: React.FC = () => {
       version: '1.0.0',
       minecraftVersion: activeProfile?.minecraftVersion || '1.21.4',
       fabricLoaderVersion: activeProfile?.fabricLoaderVersion || '0.16.10',
+      nickBadge: {
+        enabled: clientSettings?.showDevusNickBadge ?? true,
+        texture: 'devus-client:textures/gui/devus_badge.png',
+        showInNametag: clientSettings?.showDevusNickBadge ?? true,
+        showInTabList: clientSettings?.showBadgeInTabList ?? true,
+        showInChat: clientSettings?.showBadgeInChat ?? true,
+      },
       clientSettings,
       modules: modules.map((m) => ({
         id: m.id,
@@ -195,6 +214,7 @@ export const DevusClientView: React.FC = () => {
           {(
             [
               ['overview', lang === 'pl' ? 'Mod Devus (.jar)' : 'Devus Mod (.jar)', <Package className="w-3.5 h-3.5" />],
+              ['servers', lang === 'pl' ? 'Serwery Multiplayer' : 'Multiplayer Servers', <Globe className="w-3.5 h-3.5" />],
               ['modules', t('clientModules'), <Sliders className="w-3.5 h-3.5" />],
               ['hud-editor', t('clientHudEditor'), <LayoutGrid className="w-3.5 h-3.5" />],
               ['settings', t('clientSettings'), <Settings className="w-3.5 h-3.5" />],
@@ -243,7 +263,7 @@ export const DevusClientView: React.FC = () => {
           </div>
         )}
 
-        {/* ================= 1. DEVUS FABRIC MOD OVERVIEW & EXPORT ================= */}
+        {/* ================= 1. DEVUS FABRIC MOD OVERVIEW & NICK BADGE PRESENCE ================= */}
         {tab === 'overview' && (
           <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <div className="lg:col-span-7 space-y-6">
@@ -266,8 +286,8 @@ export const DevusClientView: React.FC = () => {
 
                 <p className="text-sm text-zinc-300 leading-relaxed">
                   {lang === 'pl'
-                    ? 'Client to prawdziwy Minecraft Java Edition na Fabric Loaderze z wgranym modem devus-client-1.0.0.jar oraz In-Game Account Switcher (IAS). Launcher automatycznie pobiera i instaluje te mody przy starcie gry — możesz też pobrać sam plik .jar do własnego folderu mods/.'
-                    : 'The Client is real Minecraft Java Edition running on Fabric Loader with devus-client-1.0.0.jar and In-Game Account Switcher (IAS). Devus Launcher installs these mods automatically on launch, or you can download the .jar directly for any Fabric mods/ folder.'}
+                    ? 'Client to prawdziwy Minecraft Java Edition na Fabric Loaderze z wgranym modem devus-client-1.0.0.jar oraz In-Game Account Switcher (IAS). Gdy ktoś gra na Devus Client, jego nick automatycznie otrzymuje plakietkę Devus w grze, na liście Tab, na czacie i w Launcherze.'
+                    : 'The Client is real Minecraft Java Edition running on Fabric Loader with devus-client-1.0.0.jar and In-Game Account Switcher (IAS). Players running Devus Client automatically display the Devus badge next to their nickname in-game and across the ecosystem.'}
                 </p>
 
                 <div className="flex flex-wrap gap-3">
@@ -289,16 +309,6 @@ export const DevusClientView: React.FC = () => {
                       {lang === 'pl' ? 'Eksportuj config/devus-client.json' : 'Export config/devus-client.json'}
                     </span>
                   </button>
-                  {activeAccount &&
-                    ['Owner', 'Administrator', 'Developer', 'Cosmetics Manager'].includes(activeAccount.role) && (
-                      <button
-                        onClick={() => setActiveApp('studio')}
-                        className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-zinc-700 hover:border-violet-500 bg-zinc-900 text-sm font-medium text-zinc-100"
-                      >
-                        <Sparkles className="w-4 h-4 text-violet-400" />
-                        <span>Cosmetics Studio</span>
-                      </button>
-                    )}
                 </div>
               </div>
 
@@ -311,8 +321,8 @@ export const DevusClientView: React.FC = () => {
                   {[
                     {
                       jar: 'devus-client-1.0.0.jar',
-                      descPl: 'Główny mod Devus Client (konfiguracja HUD, profil kosmetyków, branding & splash screen w Minecraft).',
-                      descEn: 'Core Devus Client Fabric mod (HUD config, cosmetics bridge, branding & splashes inside Minecraft).',
+                      descPl: 'Główny mod Devus Client (konfiguracja HUD, tekstura plakietki nicku assets/devus-client/textures/gui/devus_badge.png oraz splash screen).',
+                      descEn: 'Core Devus Client Fabric mod (HUD config, devus_badge.png nick texture & splashes inside Minecraft).',
                     },
                     {
                       jar: 'fabric-api (Modrinth)',
@@ -342,24 +352,106 @@ export const DevusClientView: React.FC = () => {
               </div>
             </div>
 
-            {/* Right: 3D Cosmetic Model Preview */}
-            <div className="lg:col-span-5 rounded-2xl border border-zinc-800 bg-[#0e0e16] p-5 flex flex-col items-center justify-between space-y-4">
-              <div className="w-full flex items-center justify-between text-xs text-zinc-400">
-                <span className="font-mono">
-                  {lang === 'pl' ? 'Podgląd kosmetyków w modzie 3D' : '3D Mod Cosmetics Preview'}
-                </span>
-                <span className="font-semibold text-violet-300">
-                  {activeAccount?.minecraftNick || 'Player'}
+            {/* Right: Devus Client Nick Badge & Live In-Game Presence Preview */}
+            <div className="lg:col-span-5 rounded-2xl border border-zinc-800 bg-[#0e0e16] p-5 space-y-5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-xl border border-violet-500/40 bg-violet-950/30 flex items-center justify-center p-1.5 shrink-0">
+                    <img
+                      src={DEVUS_NICK_BADGE_SRC}
+                      alt="Devus Nick Badge"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-contain drop-shadow-[0_0_10px_rgba(168,85,247,0.8)]"
+                    />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-bold text-white">
+                      {lang === 'pl' ? 'Plakietka Devus koło nicku' : 'Devus Client Nick Badge'}
+                    </h2>
+                    <p className="text-[11px] font-mono text-zinc-400">
+                      devus-client:textures/gui/devus_badge.png
+                    </p>
+                  </div>
+                </div>
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0">
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>{lang === 'pl' ? 'Zawsze założona' : 'Always Equipped'}</span>
                 </span>
               </div>
-              <MinecraftCharacter3D
-                skinPreset={activeAccount?.skinPreset || 'obsidian'}
-                skinAccentHex={activeAccount?.skinAccentHex}
-                equipped={resolvedEquipped}
-                pose="showcase"
-                height={360}
-                cameraPreset="quarter"
-              />
+
+              {/* In-Game Nametag, Tab List & Chat Preview */}
+              <div className="space-y-2.5 text-xs">
+                <div className="rounded-xl border border-zinc-800 bg-zinc-950/90 p-3.5 space-y-1.5">
+                  <p className="text-[11px] font-mono text-zinc-500 flex items-center gap-1.5">
+                    <Tag className="w-3 h-3 text-violet-400" />
+                    <span>{lang === 'pl' ? 'Nametag nad postacią w grze' : 'In-Game Player Nametag'}</span>
+                  </p>
+                  <div className="flex items-center justify-center py-3 rounded-lg bg-[#09090f] border border-zinc-800/80">
+                    <span className="px-2.5 py-1 rounded bg-black/75 border border-white/10 font-mono text-sm text-white">
+                      <DevusNickBadge
+                        nick={activeAccount?.minecraftNick || 'PolskiSzefDev'}
+                        playingOnDevusClient={true}
+                        size="sm"
+                      />
+                    </span>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-zinc-800 bg-zinc-950/90 p-3.5 space-y-2">
+                  <p className="text-[11px] font-mono text-zinc-500 flex items-center gap-1.5">
+                    <Users className="w-3 h-3 text-violet-400" />
+                    <span>{lang === 'pl' ? 'Lista graczy (TAB) na serwerze' : 'Server Player List (TAB)'}</span>
+                  </p>
+                  <div className="space-y-1.5 font-mono text-xs">
+                    <div className="flex items-center justify-between px-2.5 py-1.5 rounded bg-zinc-900/90 border border-zinc-800/80">
+                      <DevusNickBadge
+                        nick={activeAccount?.minecraftNick || 'PolskiSzefDev'}
+                        playingOnDevusClient={true}
+                        size="xs"
+                      />
+                      <span className="text-emerald-400">14ms</span>
+                    </div>
+                    {onlineDevusPlayers
+                      .filter((p) => p.minecraftNick !== activeAccount?.minecraftNick)
+                      .slice(0, 2)
+                      .map((p) => (
+                        <div
+                          key={p.minecraftUuid}
+                          className="flex items-center justify-between px-2.5 py-1.5 rounded bg-zinc-900/90 border border-zinc-800/80"
+                        >
+                          <DevusNickBadge
+                            nick={p.minecraftNick}
+                            playingOnDevusClient={true}
+                            size="xs"
+                          />
+                          <span className="text-emerald-400">21ms</span>
+                        </div>
+                      ))}
+                    <div className="flex items-center justify-between px-2.5 py-1.5 rounded bg-zinc-900/50 border border-zinc-800/50 text-zinc-400">
+                      <span>VanillaSteve</span>
+                      <span>48ms</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-zinc-800 bg-zinc-950/90 p-3.5 space-y-1.5">
+                  <p className="text-[11px] font-mono text-zinc-500 flex items-center gap-1.5">
+                    <MessageSquare className="w-3 h-3 text-violet-400" />
+                    <span>{lang === 'pl' ? 'Czat w Minecraft' : 'Minecraft Chat'}</span>
+                  </p>
+                  <div className="rounded-lg bg-black/70 border border-zinc-800/80 px-3 py-2 font-mono text-xs text-zinc-200 flex items-center gap-1.5">
+                    <span className="text-zinc-500">&lt;</span>
+                    <DevusNickBadge
+                      nick={activeAccount?.minecraftNick || 'PolskiSzefDev'}
+                      playingOnDevusClient={true}
+                      size="xs"
+                    />
+                    <span className="text-zinc-500">&gt;</span>
+                    <span>GG! PLAY DIFFERENT.</span>
+                  </div>
+                </div>
+              </div>
+
               <div className="w-full flex items-center justify-between text-xs text-zinc-400 pt-2 border-t border-zinc-800">
                 <span>
                   {lang === 'pl'
@@ -373,6 +465,184 @@ export const DevusClientView: React.FC = () => {
                   {lang === 'pl' ? 'Konfiguruj moduły →' : 'Configure modules →'}
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================= 2. MULTIPLAYER SERVERS & JOIN ANIMATION ================= */}
+        {tab === 'servers' && (
+          <div className="max-w-6xl mx-auto space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="text-2xl font-bold text-white flex items-center gap-2.5">
+                  <Globe className="w-6 h-6 text-violet-400" />
+                  <span>{lang === 'pl' ? 'Serwery Multiplayer' : 'Multiplayer Servers'}</span>
+                </h2>
+                <p className="text-sm text-zinc-400 mt-0.5">
+                  {lang === 'pl'
+                    ? 'Kliknij Dołącz przy dowolnym serwerze, aby uruchomić animację połączenia Devus Client.'
+                    : 'Click Join on any server to launch the Devus Client server connection animation.'}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {activeServerName && (
+                  <div className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/35 px-3 py-1.5 text-xs">
+                    <Radio className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
+                    <span className="text-emerald-200 font-medium">
+                      {lang === 'pl' ? `Połączono: ${activeServerName}` : `Connected: ${activeServerName}`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveServerName(null);
+                      }}
+                      className="ml-1 rounded px-2 py-0.5 bg-zinc-800 hover:bg-rose-600 text-zinc-200 hover:text-white font-semibold transition-colors"
+                    >
+                      {lang === 'pl' ? 'Rozłącz' : 'Disconnect'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Join Animation Style Selector */}
+            <div className="rounded-xl border border-zinc-800 bg-[#0e0e16] p-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <Sparkles className="w-5 h-5 text-violet-400 shrink-0" />
+                <div>
+                  <p className="text-sm font-semibold text-white">
+                    {lang === 'pl' ? 'Styl animacji dołączania na serwer' : 'Server Join Animation Style'}
+                  </p>
+                  <p className="text-xs text-zinc-400">
+                    {lang === 'pl'
+                      ? 'Wybierz efekt przejścia wyświetlany podczas łączenia z serwerem.'
+                      : 'Choose the portal/transition effect displayed when joining a server.'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-lg bg-zinc-900 border border-zinc-800">
+                {(
+                  [
+                    ['obsidian-warp', 'Obsidian Warp'],
+                    ['quantum-portal', 'Quantum Portal'],
+                    ['cyber-grid', 'Cyber Grid'],
+                  ] as const
+                ).map(([styleId, label]) => (
+                  <button
+                    key={styleId}
+                    type="button"
+                    onClick={() => updateClientSettings({ serverJoinAnimation: styleId })}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                      joinAnimStyle === styleId
+                        ? 'bg-violet-600 text-white'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Add Server Form */}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!newServerName.trim() || !newServerAddr.trim()) return;
+                setAddingServer(true);
+                try {
+                  await addServer({ name: newServerName.trim(), address: newServerAddr.trim() });
+                  setNewServerName('');
+                  setNewServerAddr('');
+                  setStatusBanner(
+                    lang === 'pl'
+                      ? 'Dodano serwer do listy Devus Client.'
+                      : 'Added server to your Devus Client list.'
+                  );
+                } finally {
+                  setAddingServer(false);
+                }
+              }}
+              className="rounded-xl border border-zinc-800 bg-[#0e0e16] p-4 flex flex-wrap items-center gap-3"
+            >
+              <input
+                value={newServerName}
+                onChange={(e) => setNewServerName(e.target.value)}
+                placeholder={lang === 'pl' ? 'Nazwa serwera (np. Mój SMP)' : 'Server name'}
+                className="flex-1 min-w-[180px] rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white"
+              />
+              <input
+                value={newServerAddr}
+                onChange={(e) => setNewServerAddr(e.target.value)}
+                placeholder={lang === 'pl' ? 'Adres IP (np. play.mojserwer.pl)' : 'Server IP address'}
+                className="flex-1 min-w-[200px] rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-mono text-white"
+              />
+              <button
+                type="submit"
+                disabled={addingServer || !newServerName.trim() || !newServerAddr.trim()}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-xs font-semibold text-white"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{lang === 'pl' ? 'Dodaj serwer' : 'Add Server'}</span>
+              </button>
+            </form>
+
+            {/* Server Cards Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {servers.map((srv) => {
+                const isConnectedHere = activeServerName === srv.name;
+                return (
+                  <div
+                    key={srv.id}
+                    className={`rounded-xl border p-5 flex flex-col justify-between gap-4 transition-colors ${
+                      isConnectedHere
+                        ? 'border-emerald-500/50 bg-emerald-950/15'
+                        : 'border-zinc-800 bg-[#0e0e16] hover:border-violet-500/40'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-base font-bold text-white truncate">{srv.name}</h3>
+                          {isConnectedHere && (
+                            <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-mono font-semibold">
+                              ONLINE
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs font-mono text-violet-300">{srv.address}</p>
+                        <p className="text-xs text-zinc-400 line-clamp-2">{srv.motd}</p>
+                      </div>
+                      <div className="text-right font-mono text-xs shrink-0 space-y-1">
+                        <p className="text-emerald-400 font-semibold">{srv.pingMs} ms</p>
+                        <p className="text-zinc-400">
+                          {srv.playersOnline.toLocaleString()} / {srv.playersMax.toLocaleString()}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-3 border-t border-zinc-800/80">
+                      <button
+                        type="button"
+                        onClick={() => deleteServer(srv.id)}
+                        className="flex items-center gap-1 text-xs text-zinc-500 hover:text-rose-400 transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{lang === 'pl' ? 'Usuń' : 'Remove'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setJoiningServer(srv)}
+                        className="flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white transition-colors"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>{lang === 'pl' ? 'Dołącz na serwer' : 'Join Server'}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -605,7 +875,7 @@ export const DevusClientView: React.FC = () => {
               <span>{t('clientSettings')}</span>
             </h2>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
               <label className="space-y-1">
                 <span className="text-xs text-zinc-400">Menu Backdrop</span>
                 <select
@@ -624,6 +894,25 @@ export const DevusClientView: React.FC = () => {
               </label>
 
               <label className="space-y-1">
+                <span className="text-xs text-zinc-400">
+                  {lang === 'pl' ? 'Animacja dołączania na serwer' : 'Server Join Animation'}
+                </span>
+                <select
+                  value={joinAnimStyle}
+                  onChange={(e) =>
+                    updateClientSettings({
+                      serverJoinAnimation: e.target.value as ServerJoinAnimationStyle,
+                    })
+                  }
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-white"
+                >
+                  <option value="obsidian-warp">Obsidian Warp</option>
+                  <option value="quantum-portal">Quantum Portal</option>
+                  <option value="cyber-grid">Cyber Grid</option>
+                </select>
+              </label>
+
+              <label className="space-y-1">
                 <span className="text-xs text-zinc-400">HUD Scale ({clientSettings.hudGlobalScale}x)</span>
                 <input
                   type="range"
@@ -637,11 +926,24 @@ export const DevusClientView: React.FC = () => {
               </label>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm pt-2">
+            <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/15 p-3.5 flex items-center justify-between gap-3 text-sm">
+              <span className="flex items-center gap-2 font-medium text-emerald-200">
+                <Lock className="w-4 h-4 text-emerald-400" />
+                <span>
+                  {lang === 'pl'
+                    ? 'Plakietka Devus koło nicku (Nametag, TAB, Czat)'
+                    : 'Devus Nick Badge (Nametag, TAB, Chat)'}
+                </span>
+              </span>
+              <span className="text-xs font-mono font-bold text-emerald-400">
+                {lang === 'pl' ? 'ZAWSZE ZAŁOŻONA (BLOKADA)' : 'ALWAYS EQUIPPED (LOCKED)'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm pt-1">
               {[
                 ['discordRpcEnabled', 'Discord Rich Presence', Gamepad2],
                 ['interfaceSounds', lang === 'pl' ? 'Dźwięki interfejsu' : 'UI Sounds', clientSettings.interfaceSounds ? Volume2 : VolumeX],
-                ['showCosmetics', lang === 'pl' ? 'Renderuj kosmetyki Devus' : 'Render Devus Cosmetics', Sparkles],
                 ['uiAnimation', lang === 'pl' ? 'Animacje interfejsu' : 'UI Animations', Sliders],
               ].map(([key, label, IconComp]) => {
                 const k = key as keyof typeof clientSettings;
@@ -669,6 +971,29 @@ export const DevusClientView: React.FC = () => {
           </div>
         )}
       </div>
+
+      <ServerJoinOverlay
+        server={joiningServer}
+        styleMode={joinAnimStyle}
+        playerNick={activeAccount?.minecraftNick || 'PolskiSzefDev'}
+        showBadge={true}
+        lang={lang}
+        uiSounds={clientSettings?.interfaceSounds ?? true}
+        onConnected={async (srv) => {
+          setActiveServerName(srv.name);
+          setClientInGame(true);
+          await updateDevusPresence(true, {
+            profileName: srv.name,
+            mcVersion: activeProfile?.minecraftVersion || '1.21.4',
+          });
+          setStatusBanner(
+            lang === 'pl'
+              ? `Połączono z serwerem ${srv.name} (${srv.address}) z aktywną plakietką Devus!`
+              : `Connected to ${srv.name} (${srv.address}) with active Devus Client badge!`
+          );
+        }}
+        onCancel={() => setJoiningServer(null)}
+      />
     </div>
   );
 };

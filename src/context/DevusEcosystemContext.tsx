@@ -1,7 +1,6 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   devusApi,
-  type CosmeticSyncPayload,
   type EcosystemStateResponse,
   type GithubReleaseCheckResponse,
 } from '../services/devusApi';
@@ -10,13 +9,10 @@ import type {
   ClientProfile,
   ClientSettings,
   ComponentVersionManifest,
-  CosmeticCollection,
-  CosmeticItem,
   DevusAccount,
   DevusModule,
+  DevusOnlinePlayer,
   EcosystemApp,
-  EcosystemNotification,
-  EquippedCosmetics,
   Language,
   LauncherSettings,
   MinecraftVersionRecord,
@@ -37,9 +33,7 @@ interface EcosystemContextValue {
   compatibility: ComponentVersionManifest | null;
   accountsPublic: EcosystemStateResponse['accountsPublic'];
   activeAccount: DevusAccount | null;
-  cosmeticSync: CosmeticSyncPayload | null;
-  cosmetics: CosmeticItem[];
-  collections: CosmeticCollection[];
+  onlineDevusPlayers: DevusOnlinePlayer[];
   profiles: ClientProfile[];
   activeProfileId: string;
   setActiveProfileId: (id: string) => void;
@@ -50,7 +44,6 @@ interface EcosystemContextValue {
   liveFabricLatest: string | null;
   releases: ReleaseRecord[];
   news: NewsItem[];
-  notifications: EcosystemNotification[];
   launcherSettings: LauncherSettings | null;
   clientSettings: ClientSettings | null;
   worlds: SingleplayerWorld[];
@@ -59,7 +52,6 @@ interface EcosystemContextValue {
   setClientInGame: (v: boolean) => void;
   activeServerName: string | null;
   setActiveServerName: (s: string | null) => void;
-  lastSyncBanner: string | null;
   standaloneLauncherMode: boolean;
   msOAuthConfigured: boolean;
   msOAuthRedirectUri: string;
@@ -76,15 +68,18 @@ interface EcosystemContextValue {
     skinPreset?: DevusAccount['skinPreset'];
     customDeviceId?: string;
   }) => Promise<void>;
-  simulateNewDeviceSync: () => Promise<void>;
   logoutMicrosoft: () => Promise<void>;
+  updateDevusPresence: (
+    playing: boolean,
+    opts?: {
+      accountId?: string;
+      minecraftUuid?: string;
+      minecraftNick?: string;
+      profileName?: string;
+      mcVersion?: string;
+    }
+  ) => Promise<void>;
   refreshAll: () => Promise<void>;
-  equipCosmetic: (category: CosmeticItem['category'], cosmeticId?: string, action?: 'equip' | 'unequip' | 'favorite') => Promise<void>;
-  unlockCosmetic: (cosmeticId: string) => Promise<void>;
-  saveCosmeticItem: (item: Partial<CosmeticItem>) => Promise<CosmeticItem>;
-  deleteCosmeticItem: (id: string) => Promise<void>;
-  createCollection: (col: Partial<CosmeticCollection>) => Promise<CosmeticCollection>;
-  deleteCollection: (id: string) => Promise<void>;
   saveProfile: (profile: Partial<ClientProfile>) => Promise<void>;
   deleteProfile: (id: string) => Promise<void>;
   installModrinthMod: (payload: {
@@ -115,7 +110,6 @@ interface EcosystemContextValue {
   updateLauncherSettings: (patch: Partial<LauncherSettings>) => Promise<void>;
   updateClientSettings: (patch: Partial<ClientSettings>) => Promise<void>;
   runVersionAction: (id: string, action: 'install' | 'reinstall' | 'verify' | 'repair' | 'uninstall') => Promise<void>;
-  markNotificationsRead: () => Promise<void>;
   createWorld: (payload: { name: string; gameMode: string; mcVersion: string; seed?: string }) => Promise<void>;
   deleteWorld: (id: string) => Promise<void>;
   addServer: (payload: { name: string; address: string; favorite?: boolean }) => Promise<void>;
@@ -125,6 +119,7 @@ interface EcosystemContextValue {
 const DevusContext = createContext<EcosystemContextValue | null>(null);
 
 const UI_PREFS_KEY = 'devus_ui_prefs_v1';
+const VALID_BOOT_APPS: EcosystemApp[] = ['launcher', 'client'];
 
 export function DevusEcosystemProvider({ children }: { children: React.ReactNode }) {
   const savedPrefs = useMemo(() => {
@@ -147,16 +142,15 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeApp, setActiveAppState] = useState<EcosystemApp>(() =>
-    standaloneLauncherMode ? 'launcher' : savedPrefs.activeApp || 'launcher'
-  );
+  const [activeApp, setActiveAppState] = useState<EcosystemApp>(() => {
+    if (standaloneLauncherMode) return 'launcher';
+    return savedPrefs.activeApp && VALID_BOOT_APPS.includes(savedPrefs.activeApp) ? savedPrefs.activeApp : 'launcher';
+  });
   const [deviceId, setDeviceId] = useState<string>(savedPrefs.deviceId || 'devus-desktop-primary');
   const [compatibility, setCompatibility] = useState<ComponentVersionManifest | null>(null);
   const [accountsPublic, setAccountsPublic] = useState<EcosystemStateResponse['accountsPublic']>([]);
   const [activeAccount, setActiveAccount] = useState<DevusAccount | null>(null);
-  const [cosmeticSync, setCosmeticSync] = useState<CosmeticSyncPayload | null>(null);
-  const [cosmetics, setCosmetics] = useState<CosmeticItem[]>([]);
-  const [collections, setCollections] = useState<CosmeticCollection[]>([]);
+  const [onlineDevusPlayers, setOnlineDevusPlayers] = useState<DevusOnlinePlayer[]>([]);
   const [profiles, setProfiles] = useState<ClientProfile[]>([]);
   const [activeProfileId, setActiveProfileIdState] = useState<string>(savedPrefs.activeProfileId || 'prof-pvp');
   const [modules, setModules] = useState<DevusModule[]>([]);
@@ -165,21 +159,17 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
   const [liveFabricLatest, setLiveFabricLatest] = useState<string | null>(null);
   const [releases, setReleases] = useState<ReleaseRecord[]>([]);
   const [news, setNews] = useState<NewsItem[]>([]);
-  const [notifications, setNotifications] = useState<EcosystemNotification[]>([]);
   const [launcherSettings, setLauncherSettings] = useState<LauncherSettings | null>(null);
   const [clientSettings, setClientSettings] = useState<ClientSettings | null>(null);
   const [worlds, setWorlds] = useState<SingleplayerWorld[]>([]);
   const [servers, setServers] = useState<MultiplayerServer[]>([]);
   const [clientInGame, setClientInGame] = useState(false);
   const [activeServerName, setActiveServerName] = useState<string | null>(null);
-  const [lastSyncBanner, setLastSyncBanner] = useState<string | null>(null);
   const [msOAuthConfigured, setMsOAuthConfigured] = useState(false);
   const [msOAuthRedirectUri, setMsOAuthRedirectUri] = useState(() => `${window.location.origin}/auth/callback`);
   const [githubUpdateInfo, setGithubUpdateInfo] = useState<GithubReleaseCheckResponse | null>(null);
   const [checkingGithubUpdate, setCheckingGithubUpdate] = useState(false);
   const [applyingGithubUpdate, setApplyingGithubUpdate] = useState(false);
-
-  const sseCleanupRef = useRef<(() => void) | null>(null);
 
   const persistUiPrefs = useCallback(
     (patch: Partial<{ activeApp: EcosystemApp; activeProfileId: string; deviceId: string }>) => {
@@ -213,47 +203,17 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
     setCompatibility(state.compatibility);
     setAccountsPublic(state.accountsPublic);
     setActiveAccount(state.activeAccount);
-    setCosmetics(state.cosmetics);
-    setCollections(state.collections);
+    setOnlineDevusPlayers(state.onlineDevusPlayers || []);
+    setClientInGame(true);
     setProfiles(state.profiles);
     setModules(state.modules);
     setVersions(state.versions);
     setReleases(state.releases);
     setNews(state.news);
-    setNotifications(state.notifications);
     setLauncherSettings(state.launcherSettings);
     setClientSettings(state.clientSettings);
     setWorlds(state.worlds);
     setServers(state.servers);
-  }, []);
-
-  const attachCosmeticSyncListener = useCallback((token: string) => {
-    sseCleanupRef.current?.();
-    sseCleanupRef.current = devusApi.subscribeCosmeticSync(token, (evt) => {
-      setCosmeticSync({
-        minecraftUuid: evt.minecraftUuid,
-        msAccountId: evt.msAccountId,
-        ownedCosmeticIds: evt.ownedCosmeticIds,
-        equippedCosmetics: evt.equippedCosmetics,
-        favoriteCosmeticIds: evt.favoriteCosmeticIds,
-        syncRevision: evt.syncRevision,
-        lastSyncedAt: evt.lastSyncedAt,
-        entitlementProof: evt.entitlementProof,
-      });
-      setActiveAccount((prev) =>
-        prev && prev.minecraftUuid === evt.minecraftUuid
-          ? {
-              ...prev,
-              ownedCosmeticIds: evt.ownedCosmeticIds,
-              equippedCosmetics: evt.equippedCosmetics,
-              favoriteCosmeticIds: evt.favoriteCosmeticIds,
-            }
-          : prev
-      );
-      if (evt.type === 'cosmetics:updated') {
-        setLastSyncBanner(`UUID ${evt.minecraftUuid.slice(0, 8)}... rev #${evt.syncRevision}`);
-      }
-    });
   }, []);
 
   const loginWithMicrosoft = useCallback(
@@ -278,14 +238,11 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
       });
       devusApi.setToken(loginResp.devusSessionToken);
       setActiveAccount(loginResp.account);
-      setCosmeticSync(loginResp.cosmeticSync);
-      attachCosmeticSyncListener(loginResp.devusSessionToken);
 
       const state = await devusApi.fetchState();
       applyEcosystemState(state);
-      setLastSyncBanner(`UUID ${loginResp.account.minecraftUuid.slice(0, 8)}... rev #${loginResp.cosmeticSync.syncRevision}`);
     },
-    [applyEcosystemState, attachCosmeticSyncListener, deviceId, persistUiPrefs]
+    [applyEcosystemState, deviceId, persistUiPrefs]
   );
 
   const hydrateMicrosoftOAuthSession = useCallback(async (): Promise<boolean> => {
@@ -293,21 +250,18 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
       const status = await devusApi.getMicrosoftOAuthStatus();
       setMsOAuthConfigured(status.configured);
       if (status.redirectUri) setMsOAuthRedirectUri(status.redirectUri);
-      if (status.connected && status.devusSessionToken && status.account && status.cosmeticSync) {
+      if (status.connected && status.devusSessionToken && status.account) {
         devusApi.setToken(status.devusSessionToken);
         setActiveAccount(status.account);
-        setCosmeticSync(status.cosmeticSync);
-        attachCosmeticSyncListener(status.devusSessionToken);
         const state = await devusApi.fetchState();
         applyEcosystemState(state);
-        setLastSyncBanner(`UUID ${status.account.minecraftUuid.slice(0, 8)}... rev #${status.cosmeticSync.syncRevision}`);
         return true;
       }
       return false;
     } catch {
       return false;
     }
-  }, [applyEcosystemState, attachCosmeticSyncListener]);
+  }, [applyEcosystemState]);
 
   const checkGithubUpdate = useCallback(async (repo?: string): Promise<GithubReleaseCheckResponse | null> => {
     try {
@@ -328,24 +282,12 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
       setApplyingGithubUpdate(true);
       const res = await devusApi.applyGithubUpdate(githubUpdateInfo.latestVersion, githubUpdateInfo.releaseTag);
       setLauncherSettings(res.launcherSettings);
-      setNotifications(res.notifications);
       const refreshed = await devusApi.checkGithubReleaseUpdate(githubUpdateInfo.repo);
       setGithubUpdateInfo(refreshed);
     } finally {
       setApplyingGithubUpdate(false);
     }
   }, [githubUpdateInfo]);
-
-  const simulateNewDeviceSync = useCallback(async () => {
-    if (!activeAccount) return;
-    const newDevice = `devus-client-reinstall-${Math.floor(100 + Math.random() * 899)}`;
-    // Clear client-side session & cosmetic state, then re-authenticate MS UUID and re-hydrate from backend
-    sseCleanupRef.current?.();
-    devusApi.setToken(null);
-    setCosmeticSync(null);
-    await new Promise((r) => setTimeout(r, 350));
-    await loginWithMicrosoft({ accountId: activeAccount.id, customDeviceId: newDevice });
-  }, [activeAccount, loginWithMicrosoft]);
 
   const logoutMicrosoft = useCallback(async () => {
     try {
@@ -356,20 +298,44 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
       // Ignore logout network error
     }
     await devusApi.logoutMicrosoftOAuth();
-    sseCleanupRef.current?.();
     devusApi.setToken(null);
     setActiveAccount(null);
-    setCosmeticSync(null);
-    setLastSyncBanner(null);
+    setClientInGame(false);
   }, []);
+
+  const updateDevusPresence = useCallback(
+    async (
+      playing: boolean,
+      opts?: {
+        accountId?: string;
+        minecraftUuid?: string;
+        minecraftNick?: string;
+        profileName?: string;
+        mcVersion?: string;
+      }
+    ) => {
+      const targetAccountId = opts?.accountId ?? (!opts?.minecraftNick && !opts?.minecraftUuid ? activeAccount?.id : undefined);
+      const res = await devusApi.updateDevusClientPresence({
+        playing: true,
+        accountId: targetAccountId,
+        minecraftUuid: opts?.minecraftUuid,
+        minecraftNick: opts?.minecraftNick ?? activeAccount?.minecraftNick,
+        profileName: opts?.profileName,
+        mcVersion: opts?.mcVersion,
+      });
+      setOnlineDevusPlayers(res.onlinePlayers || []);
+      if (res.accountsPublic) setAccountsPublic(res.accountsPublic);
+      if (res.activeAccount && activeAccount && res.activeAccount.id === activeAccount.id) {
+        setActiveAccount(res.activeAccount);
+      }
+      setClientInGame(true);
+    },
+    [activeAccount]
+  );
 
   const refreshAll = useCallback(async () => {
     const state = await devusApi.fetchState();
     applyEcosystemState(state);
-    if (state.activeAccount) {
-      const syncData = await devusApi.fetchAccountCosmeticsByUuid(state.activeAccount.minecraftUuid);
-      setCosmeticSync(syncData);
-    }
   }, [applyEcosystemState]);
 
   useEffect(() => {
@@ -387,8 +353,6 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
           });
           if (!mounted) return;
           devusApi.setToken(loginResp.devusSessionToken);
-          setCosmeticSync(loginResp.cosmeticSync);
-          attachCosmeticSyncListener(loginResp.devusSessionToken);
         }
 
         const [state, mcVers, ghUpd] = await Promise.all([
@@ -417,14 +381,12 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
 
     return () => {
       mounted = false;
-      sseCleanupRef.current?.();
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const lang: Language = launcherSettings?.language || 'pl';
   const t = useCallback((key: string) => TRANSLATIONS[lang]?.[key] || TRANSLATIONS.en[key] || key, [lang]);
 
-  // Keep HTML theme synced when user switches theme in Settings
   useEffect(() => {
     if (!launcherSettings) return;
     if (launcherSettings.theme === 'devus-light') {
@@ -437,65 +399,6 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
   const activeProfile = useMemo(() => {
     return profiles.find((p) => p.id === activeProfileId) || profiles[0] || null;
   }, [profiles, activeProfileId]);
-
-  const equipCosmetic = useCallback(
-    async (category: CosmeticItem['category'], cosmeticId?: string, action: 'equip' | 'unequip' | 'favorite' = 'equip') => {
-      const resp = await devusApi.equipCosmetic(category, cosmeticId, action);
-      setActiveAccount(resp.account);
-      setCosmeticSync(resp.cosmeticSync);
-    },
-    []
-  );
-
-  const unlockCosmetic = useCallback(async (cosmeticId: string) => {
-    const resp = await devusApi.unlockCosmetic(cosmeticId);
-    setActiveAccount(resp.account);
-    setCosmeticSync(resp.cosmeticSync);
-    const state = await devusApi.fetchState();
-    applyEcosystemState(state);
-  }, [applyEcosystemState]);
-
-  const saveCosmeticItem = useCallback(
-    async (item: Partial<CosmeticItem>) => {
-      const resp = await devusApi.saveCosmeticStudioItem(item);
-      setCosmetics(resp.cosmetics);
-      if (resp.collections) setCollections(resp.collections);
-      await refreshAll();
-      return resp.cosmetic;
-    },
-    [refreshAll]
-  );
-
-  const deleteCosmeticItem = useCallback(
-    async (id: string) => {
-      const resp = await devusApi.deleteCosmetic(id);
-      setCosmetics(resp.cosmetics);
-      if (resp.collections) setCollections(resp.collections);
-      await refreshAll();
-    },
-    [refreshAll]
-  );
-
-  const createCollection = useCallback(
-    async (col: Partial<CosmeticCollection>) => {
-      const resp = await devusApi.createCollection(col);
-      setCollections(resp.collections);
-      if (resp.cosmetics) setCosmetics(resp.cosmetics);
-      await refreshAll();
-      return resp.collection;
-    },
-    [refreshAll]
-  );
-
-  const deleteCollection = useCallback(
-    async (id: string) => {
-      const resp = await devusApi.deleteCollection(id);
-      setCollections(resp.collections);
-      if (resp.cosmetics) setCosmetics(resp.cosmetics);
-      await refreshAll();
-    },
-    [refreshAll]
-  );
 
   const saveProfile = useCallback(async (profile: Partial<ClientProfile>) => {
     const resp = await devusApi.saveProfile(profile);
@@ -575,11 +478,6 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
     []
   );
 
-  const markNotificationsRead = useCallback(async () => {
-    const resp = await devusApi.markAllNotificationsRead();
-    setNotifications(resp.notifications);
-  }, []);
-
   const createWorld = useCallback(async (payload: { name: string; gameMode: string; mcVersion: string; seed?: string }) => {
     const resp = await devusApi.createWorld(payload);
     setWorlds(resp.worlds);
@@ -611,9 +509,7 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
     compatibility,
     accountsPublic,
     activeAccount,
-    cosmeticSync,
-    cosmetics,
-    collections,
+    onlineDevusPlayers,
     profiles,
     activeProfileId,
     setActiveProfileId,
@@ -624,7 +520,6 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
     liveFabricLatest,
     releases,
     news,
-    notifications,
     launcherSettings,
     clientSettings,
     worlds,
@@ -633,7 +528,6 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
     setClientInGame,
     activeServerName,
     setActiveServerName,
-    lastSyncBanner,
     standaloneLauncherMode,
     msOAuthConfigured,
     msOAuthRedirectUri,
@@ -644,15 +538,9 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
     applyGithubUpdate,
     hydrateMicrosoftOAuthSession,
     loginWithMicrosoft,
-    simulateNewDeviceSync,
     logoutMicrosoft,
+    updateDevusPresence,
     refreshAll,
-    equipCosmetic,
-    unlockCosmetic,
-    saveCosmeticItem,
-    deleteCosmeticItem,
-    createCollection,
-    deleteCollection,
     saveProfile,
     deleteProfile,
     installModrinthMod,
@@ -661,7 +549,6 @@ export function DevusEcosystemProvider({ children }: { children: React.ReactNode
     updateLauncherSettings,
     updateClientSettings,
     runVersionAction,
-    markNotificationsRead,
     createWorld,
     deleteWorld,
     addServer,

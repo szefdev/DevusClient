@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -22,27 +23,34 @@ import {
   loadDatabase,
   recordAuditLog,
   saveDatabase,
-  syncAccountWithUuidLedger,
 } from './server/store';
 import { DEFAULT_MODS } from './src/shared/catalog';
 import type {
   AdminRole,
-  CosmeticCategory,
-  CosmeticItem,
-  CosmeticRarity,
   DevusAccount,
+  DevusOnlinePlayer,
   UpdateChannel,
 } from './src/shared/types';
 
 const PORT = Number(process.env.PORT || 3000);
 const SESSION_SECRET = process.env.DEVUS_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
-const ADMIN_PASSCODE = process.env.DEVUS_ADMIN_PASSCODE || '';
+
+function getEnvAdminPasscode(): string {
+  return (process.env.DEVUS_ADMIN_PASSCODE || '').trim();
+}
 
 interface SessionClaims {
   accountId: string;
   minecraftUuid: string;
   msAccountId: string;
   deviceId: string;
+  iat: number;
+  exp: number;
+}
+
+interface AdminClaims {
+  adminUnlocked: true;
+  scope: 'devus-admin';
   iat: number;
   exp: number;
 }
@@ -71,59 +79,110 @@ function verifyToken(token: string): SessionClaims | null {
   }
 }
 
-function signEntitlementProof(minecraftUuid: string, ownedCosmeticIds: string[], syncRevision: number): string {
-  const canonical = `${minecraftUuid}:${syncRevision}:${[...ownedCosmeticIds].sort().join(',')}`;
-  return crypto.createHmac('sha256', SESSION_SECRET).update(canonical).digest('hex').slice(0, 32);
+function signAdminToken(): string {
+  const claims: AdminClaims = {
+    adminUnlocked: true,
+    scope: 'devus-admin',
+    iat: Date.now(),
+    exp: Date.now() + 1000 * 60 * 60 * 12, // 12h unlocked admin session
+  };
+  const payload = Buffer.from(JSON.stringify(claims), 'utf-8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(`admin:${payload}`).digest('base64url');
+  return `${payload}.${sig}`;
 }
 
-// SSE clients for real-time cosmetics sync listeners
-interface SseSubscriber {
-  res: express.Response;
-  minecraftUuid: string;
+function verifyAdminToken(token: string): AdminClaims | null {
+  try {
+    const [payload, sig] = token.split('.');
+    if (!payload || !sig) return null;
+    const expected = crypto.createHmac('sha256', SESSION_SECRET).update(`admin:${payload}`).digest('base64url');
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expected);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return null;
+    }
+    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8')) as AdminClaims;
+    if (!claims.adminUnlocked || claims.scope !== 'devus-admin' || !claims.exp || Date.now() > claims.exp) {
+      return null;
+    }
+    return claims;
+  } catch {
+    return null;
+  }
 }
-const sseSubscribers = new Set<SseSubscriber>();
 
-function broadcastCosmeticSyncEvent(minecraftUuid: string, reason: string) {
-  const db = loadDatabase();
-  const ledger = db.cosmeticBindingsByUuid[minecraftUuid];
-  if (!ledger) return;
-  const payload = JSON.stringify({
-    type: 'cosmetics:updated',
-    reason,
-    minecraftUuid,
-    msAccountId: ledger.msAccountId,
-    ownedCosmeticIds: ledger.ownedCosmeticIds,
-    equippedCosmetics: ledger.equippedCosmetics,
-    favoriteCosmeticIds: ledger.favoriteCosmeticIds,
-    syncRevision: ledger.syncRevision,
-    lastSyncedAt: ledger.lastSyncedAt,
-    entitlementProof: signEntitlementProof(minecraftUuid, ledger.ownedCosmeticIds, ledger.syncRevision),
-  });
-  for (const sub of sseSubscribers) {
-    if (sub.minecraftUuid === minecraftUuid || sub.minecraftUuid === '*') {
-      sub.res.write(`event: cosmetics_sync\ndata: ${payload}\n\n`);
+function hashAdminPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyAdminPassword(password: string, storedHash: string): boolean {
+  try {
+    const parts = storedHash.split(':');
+    if (parts.length !== 2) return false;
+    const [salt, hexHash] = parts;
+    if (!salt || !hexHash) return false;
+    const expected = Buffer.from(hexHash, 'hex');
+    const actual = crypto.scryptSync(password, salt, 64);
+    if (expected.length !== actual.length) return false;
+    return crypto.timingSafeEqual(expected, actual);
+  } catch {
+    return false;
+  }
+}
+
+function verifyEnvPasscode(password: string, envPasscode: string): boolean {
+  const a = crypto.createHash('sha256').update(password).digest();
+  const b = crypto.createHash('sha256').update(envPasscode).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+const DEVUS_NICK_BADGE_URL = '/assets/aistudio/inbound8241588983679970163_63eb603a.png';
+const extraOnlineDevusPlayers = new Map<string, DevusOnlinePlayer>();
+
+function getOnlineDevusPlayers(db: ReturnType<typeof loadDatabase>): DevusOnlinePlayer[] {
+  const byUuid = new Map<string, DevusOnlinePlayer>();
+  for (const acc of db.accounts) {
+    if (acc.playingOnDevusClient && !acc.blocked) {
+      byUuid.set(normalizeUuid(acc.minecraftUuid), {
+        accountId: acc.id,
+        minecraftUuid: acc.minecraftUuid,
+        minecraftNick: acc.minecraftNick,
+        profileName: acc.activeProfileName,
+        mcVersion: acc.activeMcVersion,
+        startedAt: acc.lastLoginAt || new Date().toISOString(),
+      });
     }
   }
+  for (const [uuid, player] of extraOnlineDevusPlayers.entries()) {
+    if (!byUuid.has(uuid)) {
+      byUuid.set(uuid, player);
+    }
+  }
+  return Array.from(byUuid.values());
+}
+
+function toPublicAccounts(db: ReturnType<typeof loadDatabase>) {
+  return db.accounts.map((a) => ({
+    id: a.id,
+    msAccountId: a.msAccountId,
+    gamertag: a.gamertag,
+    minecraftNick: a.minecraftNick,
+    minecraftUuid: a.minecraftUuid,
+    skinPreset: a.skinPreset,
+    skinAccentHex: a.skinAccentHex,
+    role: a.role,
+    blocked: a.blocked,
+    playingOnDevusClient: Boolean(a.playingOnDevusClient),
+    activeProfileName: a.activeProfileName,
+    activeMcVersion: a.activeMcVersion,
+    lastLoginAt: a.lastLoginAt,
+  }));
 }
 
 function normalizeUuid(raw: string): string {
   return raw.replace(/-/g, '').toLowerCase();
-}
-
-function isAdminRole(role: AdminRole): boolean {
-  return ['Owner', 'Administrator', 'Developer'].includes(role);
-}
-
-function canManageCosmetics(role: AdminRole): boolean {
-  return ['Owner', 'Administrator', 'Developer', 'Cosmetics Manager'].includes(role);
-}
-
-function canManageReleases(role: AdminRole): boolean {
-  return ['Owner', 'Administrator', 'Developer'].includes(role);
-}
-
-function canManageUsers(role: AdminRole): boolean {
-  return ['Owner', 'Administrator'].includes(role);
 }
 
 async function lookupMojangProfile(nick: string): Promise<{ id: string; name: string } | null> {
@@ -222,33 +281,16 @@ export async function startServer(
     const claims = token ? verifyToken(token) : null;
     const activeAccount = claims ? db.accounts.find((a) => a.id === claims.accountId) || null : null;
 
-    if (activeAccount) {
-      syncAccountWithUuidLedger(db, activeAccount, claims?.deviceId);
-    }
-
     res.json({
       compatibility: getCompatibilityManifest(),
-      accountsPublic: db.accounts.map((a) => ({
-        id: a.id,
-        msAccountId: a.msAccountId,
-        gamertag: a.gamertag,
-        minecraftNick: a.minecraftNick,
-        minecraftUuid: a.minecraftUuid,
-        skinPreset: a.skinPreset,
-        skinAccentHex: a.skinAccentHex,
-        role: a.role,
-        blocked: a.blocked,
-        lastLoginAt: a.lastLoginAt,
-      })),
+      accountsPublic: toPublicAccounts(db),
       activeAccount,
-      cosmetics: db.cosmetics.filter((c) => c.published || (activeAccount && canManageCosmetics(activeAccount.role))),
-      collections: db.collections,
+      onlineDevusPlayers: getOnlineDevusPlayers(db),
       profiles: db.profiles,
       modules: db.modules,
       versions: db.versions,
       releases: db.releases,
       news: db.news,
-      notifications: db.notifications,
       launcherSettings: db.launcherSettings,
       clientSettings: db.clientSettings,
       worlds: db.worlds,
@@ -291,10 +333,9 @@ export async function startServer(
 
       account = db.accounts.find((a) => a.minecraftUuid === resolvedUuid);
       if (!account) {
-        const existingLedger = db.cosmeticBindingsByUuid[resolvedUuid];
         account = {
           id: `acc-${crypto.randomBytes(4).toString('hex')}`,
-          msAccountId: existingLedger?.msAccountId || `msa-${crypto.createHash('sha1').update(resolvedUuid).digest('hex').slice(0, 16)}`,
+          msAccountId: `msa-${crypto.createHash('sha1').update(resolvedUuid).digest('hex').slice(0, 16)}`,
           gamertag: typeof gamertag === 'string' && gamertag.trim() ? gamertag.trim().slice(0, 24) : resolvedNick,
           minecraftNick: resolvedNick,
           minecraftUuid: resolvedUuid,
@@ -307,9 +348,7 @@ export async function startServer(
           skinAccentHex: '#a855f7',
           role: 'Player',
           blocked: false,
-          ownedCosmeticIds: existingLedger ? [...existingLedger.ownedCosmeticIds] : ['cos-cape-amethyst-classic'],
-          equippedCosmetics: existingLedger ? { ...existingLedger.equippedCosmetics } : { capes: 'cos-cape-amethyst-classic' },
-          favoriteCosmeticIds: existingLedger ? [...existingLedger.favoriteCosmeticIds] : [],
+          playingOnDevusClient: true,
           createdAt: new Date().toISOString(),
           lastLoginAt: new Date().toISOString(),
         };
@@ -331,24 +370,15 @@ export async function startServer(
       });
     }
 
+    account.playingOnDevusClient = true;
     account.lastLoginAt = new Date().toISOString();
-    const safeDeviceId = typeof deviceId === 'string' && deviceId.trim() ? deviceId.trim().slice(0, 64) : 'devus-web-client';
-    const ledger = syncAccountWithUuidLedger(db, account, safeDeviceId);
-
-    // Push a real sync notification for the new device / login
-    db.notifications.unshift({
-      id: `notif-${Date.now()}`,
-      type: 'cosmetic',
-      titlePl: `Zalogowano: ${account.minecraftNick}`,
-      titleEn: `Signed in: ${account.minecraftNick}`,
-      messagePl: `Zsynchronizowano ${ledger.ownedCosmeticIds.length} kosmetyków przypisanych do UUID ${account.minecraftUuid.slice(0, 8)}... (${safeDeviceId}).`,
-      messageEn: `Synced ${ledger.ownedCosmeticIds.length} cosmetics bound to UUID ${account.minecraftUuid.slice(0, 8)}... (${safeDeviceId}).`,
-      createdAt: new Date().toISOString(),
-      read: false,
-    });
-    if (db.notifications.length > 40) db.notifications = db.notifications.slice(0, 40);
 
     saveDatabase(db);
+
+    const safeDeviceId =
+      typeof deviceId === 'string' && deviceId.trim()
+        ? deviceId.trim().slice(0, 64)
+        : 'devus-desktop-primary';
 
     const token = signToken({
       accountId: account.id,
@@ -358,12 +388,6 @@ export async function startServer(
       iat: Date.now(),
       exp: Date.now() + 1000 * 60 * 60 * 24, // 24h Devus session
     });
-
-    const entitlementProof = signEntitlementProof(
-      account.minecraftUuid,
-      ledger.ownedCosmeticIds,
-      ledger.syncRevision
-    );
 
     res.json({
       devusSessionToken: token,
@@ -375,36 +399,14 @@ export async function startServer(
         javaEditionOwnership: account.ownsJavaEdition,
       },
       account,
-      cosmeticSync: {
-        minecraftUuid: ledger.minecraftUuid,
-        msAccountId: ledger.msAccountId,
-        ownedCosmeticIds: ledger.ownedCosmeticIds,
-        equippedCosmetics: ledger.equippedCosmetics,
-        favoriteCosmeticIds: ledger.favoriteCosmeticIds,
-        syncRevision: ledger.syncRevision,
-        lastSyncedAt: ledger.lastSyncedAt,
-        boundDeviceIds: ledger.boundDeviceIds,
-        entitlementProof,
-      },
     });
   });
 
   app.post('/api/v1/auth/session/refresh', (req, res) => {
     const auth = requireSession(req, res);
     if (!auth) return;
-    const db = loadDatabase();
-    const ledger = syncAccountWithUuidLedger(db, auth.account, auth.claims.deviceId);
-    saveDatabase(db);
     res.json({
       account: auth.account,
-      cosmeticSync: {
-        ...ledger,
-        entitlementProof: signEntitlementProof(
-          auth.account.minecraftUuid,
-          ledger.ownedCosmeticIds,
-          ledger.syncRevision
-        ),
-      },
     });
   });
 
@@ -601,10 +603,9 @@ export async function startServer(
       const db = loadDatabase();
       let account = db.accounts.find((a) => a.minecraftUuid === resolvedUuid);
       if (!account) {
-        const existingLedger = db.cosmeticBindingsByUuid[resolvedUuid];
         account = {
           id: `acc-${crypto.randomBytes(4).toString('hex')}`,
-          msAccountId: existingLedger?.msAccountId || `msa-${userHash.slice(0, 16)}`,
+          msAccountId: `msa-${userHash.slice(0, 16)}`,
           gamertag: xboxGamertag || resolvedNick,
           minecraftNick: resolvedNick,
           minecraftUuid: resolvedUuid,
@@ -614,9 +615,7 @@ export async function startServer(
           skinAccentHex: '#9333ea',
           role: isPolskiSzef ? 'Owner' : 'Player',
           blocked: false,
-          ownedCosmeticIds: existingLedger ? [...existingLedger.ownedCosmeticIds] : ['cos-cape-amethyst-classic'],
-          equippedCosmetics: existingLedger ? { ...existingLedger.equippedCosmetics } : { capes: 'cos-cape-amethyst-classic' },
-          favoriteCosmeticIds: existingLedger ? [...existingLedger.favoriteCosmeticIds] : [],
+          playingOnDevusClient: true,
           createdAt: new Date().toISOString(),
           lastLoginAt: new Date().toISOString(),
         };
@@ -626,6 +625,7 @@ export async function startServer(
         account.gamertag = xboxGamertag || account.gamertag;
         account.xboxXuid = xboxXuid;
         account.ownsJavaEdition = ownsJava || account.ownsJavaEdition;
+        account.playingOnDevusClient = true;
         account.lastLoginAt = new Date().toISOString();
         if (isPolskiSzef) {
           account.role = 'Owner';
@@ -638,18 +638,6 @@ export async function startServer(
         return;
       }
 
-      const ledger = syncAccountWithUuidLedger(db, account, pending.deviceId);
-      db.notifications.unshift({
-        id: `notif-${Date.now()}`,
-        type: 'auth',
-        titlePl: `Microsoft OAuth: ${account.minecraftNick}`,
-        titleEn: `Microsoft OAuth: ${account.minecraftNick}`,
-        messagePl: `Zweryfikowano licencję Minecraft Java i zsynchronizowano ${ledger.ownedCosmeticIds.length} kosmetyków.`,
-        messageEn: `Verified Minecraft Java license and synced ${ledger.ownedCosmeticIds.length} cosmetics.`,
-        createdAt: new Date().toISOString(),
-        read: false,
-      });
-      if (db.notifications.length > 40) db.notifications = db.notifications.slice(0, 40);
       saveDatabase(db);
 
       const sessionId = crypto.randomBytes(32).toString('hex');
@@ -694,9 +682,6 @@ export async function startServer(
       return res.json({ connected: false, configured, redirectUri });
     }
 
-    const ledger = syncAccountWithUuidLedger(db, account, oauthSession.deviceId);
-    saveDatabase(db);
-
     const token = signToken({
       accountId: account.id,
       minecraftUuid: account.minecraftUuid,
@@ -712,21 +697,6 @@ export async function startServer(
       redirectUri,
       devusSessionToken: token,
       account,
-      cosmeticSync: {
-        minecraftUuid: ledger.minecraftUuid,
-        msAccountId: ledger.msAccountId,
-        ownedCosmeticIds: ledger.ownedCosmeticIds,
-        equippedCosmetics: ledger.equippedCosmetics,
-        favoriteCosmeticIds: ledger.favoriteCosmeticIds,
-        syncRevision: ledger.syncRevision,
-        lastSyncedAt: ledger.lastSyncedAt,
-        boundDeviceIds: ledger.boundDeviceIds,
-        entitlementProof: signEntitlementProof(
-          account.minecraftUuid,
-          ledger.ownedCosmeticIds,
-          ledger.syncRevision
-        ),
-      },
     });
   });
 
@@ -741,441 +711,89 @@ export async function startServer(
   });
 
   // ============================================================================
-  // /api/v1/cosmetics — Account-Bound UUID Persistence, Sync & Real-Time SSE Listener
+  // /api/v1/presence/devus-client — Live Devus Client Badge & Player Presence
   // ============================================================================
-  app.get('/api/v1/cosmetics', (_req, res) => {
+  app.get('/api/v1/presence/devus-client', (_req, res) => {
     const db = loadDatabase();
     res.json({
-      cosmetics: db.cosmetics,
-      collections: db.collections,
+      badgeIconUrl: DEVUS_NICK_BADGE_URL,
+      onlinePlayers: getOnlineDevusPlayers(db),
+      showDevusNickBadge: db.clientSettings.showDevusNickBadge,
     });
   });
 
-  // Verify & fetch account-bound cosmetics by Minecraft/Microsoft UUID (for session init & multiplayer peer rendering)
-  app.get('/api/v1/cosmetics/account/:minecraftUuid', (req, res) => {
-    const uuid = normalizeUuid(String(req.params.minecraftUuid || ''));
-    if (!uuid || uuid.length < 8) {
-      return res.status(400).json({ error: 'Invalid Minecraft UUID' });
-    }
-    const db = loadDatabase();
-    const ledger = db.cosmeticBindingsByUuid[uuid];
-    if (!ledger) {
-      return res.json({
-        minecraftUuid: uuid,
-        bound: false,
-        ownedCosmeticIds: [],
-        equippedCosmetics: {},
-        favoriteCosmeticIds: [],
-        syncRevision: 0,
-        entitlementProof: null,
-      });
-    }
-    const catalogMap = new Map(db.cosmetics.map((c) => [c.id, c]));
-    const resolvedOwned = ledger.ownedCosmeticIds
-      .map((id) => catalogMap.get(id))
-      .filter((c): c is CosmeticItem => Boolean(c));
+  app.post('/api/v1/presence/devus-client', (req, res) => {
+    const {
+      playing,
+      accountId,
+      minecraftUuid,
+      minecraftNick,
+      profileName,
+      mcVersion,
+    } = req.body || {};
 
-    res.json({
-      bound: true,
-      minecraftUuid: ledger.minecraftUuid,
-      msAccountId: ledger.msAccountId,
-      ownedCosmeticIds: ledger.ownedCosmeticIds,
-      ownedCosmetics: resolvedOwned,
-      equippedCosmetics: ledger.equippedCosmetics,
-      favoriteCosmeticIds: ledger.favoriteCosmeticIds,
-      syncRevision: ledger.syncRevision,
-      lastSyncedAt: ledger.lastSyncedAt,
-      boundDeviceIds: ledger.boundDeviceIds,
-      entitlementProof: signEntitlementProof(uuid, ledger.ownedCosmeticIds, ledger.syncRevision),
-    });
-  });
-
-  // SSE client-side listener stream for real-time account-bound cosmetic updates
-  app.get('/api/v1/cosmetics/sync/stream', (req, res) => {
-    const token = typeof req.query.token === 'string' ? req.query.token : '';
-    const claims = verifyToken(token);
-    if (!claims) {
-      return res.status(401).json({ error: 'Unauthorized SSE listener' });
-    }
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
-
-    const sub: SseSubscriber = { res, minecraftUuid: claims.minecraftUuid };
-    sseSubscribers.add(sub);
-
-    const db = loadDatabase();
-    const ledger = db.cosmeticBindingsByUuid[claims.minecraftUuid];
-    if (ledger) {
-      res.write(
-        `event: cosmetics_sync\ndata: ${JSON.stringify({
-          type: 'cosmetics:init',
-          minecraftUuid: claims.minecraftUuid,
-          ownedCosmeticIds: ledger.ownedCosmeticIds,
-          equippedCosmetics: ledger.equippedCosmetics,
-          favoriteCosmeticIds: ledger.favoriteCosmeticIds,
-          syncRevision: ledger.syncRevision,
-          lastSyncedAt: ledger.lastSyncedAt,
-          entitlementProof: signEntitlementProof(
-            claims.minecraftUuid,
-            ledger.ownedCosmeticIds,
-            ledger.syncRevision
-          ),
-        })}\n\n`
-      );
-    }
-
-    const heartbeat = setInterval(() => {
-      res.write(': keepalive\n\n');
-    }, 25000);
-
-    req.on('close', () => {
-      clearInterval(heartbeat);
-      sseSubscribers.delete(sub);
-    });
-  });
-
-  // Equip / Unequip / Favorite cosmetic (verified against account's Microsoft/Minecraft UUID ledger)
-  app.post('/api/v1/cosmetics/account/equip', (req, res) => {
-    const auth = requireSession(req, res);
-    if (!auth) return;
-    const { category, cosmeticId, action = 'equip' } = req.body || {};
-    const validCategories: CosmeticCategory[] = ['capes', 'hats', 'auras', 'wings', 'particles'];
-    if (!validCategories.includes(category)) {
-      return res.status(400).json({ error: 'Invalid cosmetic category' });
+    if (typeof playing !== 'boolean') {
+      return res.status(400).json({ error: 'playing boolean required' });
     }
 
     const db = loadDatabase();
-    const ledger = syncAccountWithUuidLedger(db, auth.account, auth.claims.deviceId);
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const claims = token ? verifyToken(token) : null;
 
-    if (action === 'favorite') {
-      if (typeof cosmeticId !== 'string') {
-        return res.status(400).json({ error: 'cosmeticId required' });
+    const normUuid = typeof minecraftUuid === 'string' && minecraftUuid.trim() ? normalizeUuid(minecraftUuid) : '';
+    const cleanNick = typeof minecraftNick === 'string' ? minecraftNick.trim().slice(0, 24) : '';
+    const targetAccId = typeof accountId === 'string' && accountId.trim() ? accountId.trim() : claims?.accountId || '';
+
+    let matchedAccount = targetAccId ? db.accounts.find((a) => a.id === targetAccId) : undefined;
+    if (!matchedAccount && normUuid) {
+      matchedAccount = db.accounts.find((a) => normalizeUuid(a.minecraftUuid) === normUuid);
+    }
+    if (!matchedAccount && cleanNick) {
+      matchedAccount = db.accounts.find((a) => a.minecraftNick.toLowerCase() === cleanNick.toLowerCase());
+    }
+
+    if (matchedAccount) {
+      // Plakietka Devus Client jest zawsze założona i nie da się jej zdjąć
+      matchedAccount.playingOnDevusClient = true;
+      matchedAccount.activeProfileName =
+        typeof profileName === 'string' && profileName.trim()
+          ? profileName.trim().slice(0, 48)
+          : matchedAccount.activeProfileName || 'Devus Client';
+      matchedAccount.activeMcVersion =
+        typeof mcVersion === 'string' && mcVersion.trim()
+          ? mcVersion.trim().slice(0, 24)
+          : matchedAccount.activeMcVersion || '1.21.4';
+      const key = normalizeUuid(matchedAccount.minecraftUuid);
+      if (!playing) {
+        extraOnlineDevusPlayers.delete(key);
       }
-      const idx = ledger.favoriteCosmeticIds.indexOf(cosmeticId);
-      if (idx >= 0) {
-        ledger.favoriteCosmeticIds.splice(idx, 1);
-      } else {
-        ledger.favoriteCosmeticIds.push(cosmeticId);
-      }
-    } else if (action === 'unequip' || !cosmeticId) {
-      delete ledger.equippedCosmetics[category as CosmeticCategory];
-    } else {
-      const item = db.cosmetics.find((c) => c.id === cosmeticId);
-      if (!item) {
-        return res.status(404).json({ error: 'Cosmetic item not found' });
-      }
-      if (!ledger.ownedCosmeticIds.includes(cosmeticId) && !canManageCosmetics(auth.account.role)) {
-        return res.status(403).json({
-          error: 'Cosmetic is not bound to this Microsoft/Minecraft UUID',
+      saveDatabase(db);
+    } else if (normUuid || cleanNick) {
+      const key = normUuid || crypto.createHash('md5').update(`OfflinePlayer:${cleanNick.toLowerCase()}`).digest('hex');
+      if (playing) {
+        extraOnlineDevusPlayers.set(key, {
+          minecraftUuid: key,
+          minecraftNick: cleanNick || 'Player',
+          profileName: typeof profileName === 'string' && profileName.trim() ? profileName.trim().slice(0, 48) : 'Devus Client',
+          mcVersion: typeof mcVersion === 'string' && mcVersion.trim() ? mcVersion.trim().slice(0, 24) : '1.21.4',
+          startedAt: new Date().toISOString(),
         });
-      }
-      ledger.equippedCosmetics[category as CosmeticCategory] = cosmeticId;
-    }
-
-    ledger.syncRevision += 1;
-    ledger.lastSyncedAt = new Date().toISOString();
-    syncAccountWithUuidLedger(db, auth.account);
-    saveDatabase(db);
-
-    broadcastCosmeticSyncEvent(auth.account.minecraftUuid, `equip:${category}`);
-
-    res.json({
-      account: auth.account,
-      cosmeticSync: {
-        ...ledger,
-        entitlementProof: signEntitlementProof(
-          auth.account.minecraftUuid,
-          ledger.ownedCosmeticIds,
-          ledger.syncRevision
-        ),
-      },
-    });
-  });
-
-  // Unlock / bind a published non-exclusive cosmetic permanently to the user's Microsoft/Minecraft UUID
-  app.post('/api/v1/cosmetics/account/unlock', (req, res) => {
-    const auth = requireSession(req, res);
-    if (!auth) return;
-    const { cosmeticId } = req.body || {};
-    if (typeof cosmeticId !== 'string') {
-      return res.status(400).json({ error: 'cosmeticId required' });
-    }
-
-    const db = loadDatabase();
-    const item = db.cosmetics.find((c) => c.id === cosmeticId);
-    if (!item || !item.published) {
-      return res.status(404).json({ error: 'Published cosmetic not found' });
-    }
-    if (item.rarity === 'Exclusive' && !canManageCosmetics(auth.account.role)) {
-      return res.status(403).json({ error: 'Exclusive cosmetics must be granted by Devus Studio' });
-    }
-
-    const ledger = syncAccountWithUuidLedger(db, auth.account, auth.claims.deviceId);
-    if (!ledger.ownedCosmeticIds.includes(cosmeticId)) {
-      ledger.ownedCosmeticIds.push(cosmeticId);
-      ledger.syncRevision += 1;
-      ledger.lastSyncedAt = new Date().toISOString();
-      db.notifications.unshift({
-        id: `notif-${Date.now()}`,
-        type: 'cosmetic',
-        titlePl: `Odblokowano: ${item.name}`,
-        titleEn: `Unlocked: ${item.name}`,
-        messagePl: `Kosmetyk został na stałe przypisany do Twojego konta Microsoft (${auth.account.minecraftNick}).`,
-        messageEn: `Cosmetic permanently bound to your Microsoft account (${auth.account.minecraftNick}).`,
-        createdAt: new Date().toISOString(),
-        read: false,
-      });
-    }
-    syncAccountWithUuidLedger(db, auth.account);
-    saveDatabase(db);
-    broadcastCosmeticSyncEvent(auth.account.minecraftUuid, `unlock:${cosmeticId}`);
-
-    res.json({
-      account: auth.account,
-      cosmeticSync: {
-        ...ledger,
-        entitlementProof: signEntitlementProof(
-          auth.account.minecraftUuid,
-          ledger.ownedCosmeticIds,
-          ledger.syncRevision
-        ),
-      },
-    });
-  });
-
-  // Create or update cosmetic in Devus Cosmetics Studio
-  app.post('/api/v1/cosmetics', (req, res) => {
-    const auth = requireSession(req, res);
-    if (!auth) return;
-    if (!canManageCosmetics(auth.account.role)) {
-      return res.status(403).json({ error: 'Requires Cosmetics Manager, Developer, Administrator, or Owner role' });
-    }
-
-    const body = req.body || {};
-    const validCategories: CosmeticCategory[] = ['capes', 'hats', 'auras', 'wings', 'particles'];
-    const validRarities: CosmeticRarity[] = ['Common', 'Uncommon', 'Rare', 'Epic', 'Legendary', 'Mythic', 'Exclusive'];
-    if (!validCategories.includes(body.category) || !validRarities.includes(body.rarity)) {
-      return res.status(400).json({ error: 'Invalid category or rarity' });
-    }
-    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 60) : '';
-    if (!name) {
-      return res.status(400).json({ error: 'Cosmetic name is required' });
-    }
-
-    const db = loadDatabase();
-    const existingIdx = typeof body.id === 'string' ? db.cosmetics.findIndex((c) => c.id === body.id) : -1;
-    const existing = existingIdx >= 0 ? db.cosmetics[existingIdx] : null;
-    const nextCollectionId =
-      typeof body.collectionId === 'string' && body.collectionId.trim()
-        ? body.collectionId.trim()
-        : undefined;
-
-    const rawCfg = body.customConfig && typeof body.customConfig === 'object' ? body.customConfig : existing?.customConfig;
-    const customConfig = rawCfg
-      ? {
-          scale: typeof rawCfg.scale === 'number' ? Math.max(0.5, Math.min(2, rawCfg.scale)) : undefined,
-          glowIntensity:
-            typeof rawCfg.glowIntensity === 'number' ? Math.max(0, Math.min(3, rawCfg.glowIntensity)) : undefined,
-          speed: typeof rawCfg.speed === 'number' ? Math.max(0.2, Math.min(3, rawCfg.speed)) : undefined,
-          opacity: typeof rawCfg.opacity === 'number' ? Math.max(0.2, Math.min(1, rawCfg.opacity)) : undefined,
-          particleCount:
-            typeof rawCfg.particleCount === 'number' ? Math.max(4, Math.min(64, Math.round(rawCfg.particleCount))) : undefined,
-        }
-      : undefined;
-
-    const descPl = typeof body.descriptionPl === 'string' ? body.descriptionPl.slice(0, 240) : existing?.descriptionPl || '';
-    const descEn =
-      typeof body.descriptionEn === 'string' && body.descriptionEn.trim()
-        ? body.descriptionEn.slice(0, 240)
-        : existing?.descriptionEn || descPl;
-
-    const item: CosmeticItem = {
-      id: existing ? existing.id : `cos-${body.category}-${crypto.randomBytes(3).toString('hex')}`,
-      name,
-      descriptionPl: descPl,
-      descriptionEn: descEn,
-      category: body.category,
-      subType: typeof body.subType === 'string' ? body.subType.slice(0, 40) : 'Custom',
-      rarity: body.rarity,
-      collectionId: nextCollectionId,
-      primaryColor: typeof body.primaryColor === 'string' ? body.primaryColor : '#1f162d',
-      secondaryColor: typeof body.secondaryColor === 'string' ? body.secondaryColor : '#8b5cf6',
-      accentColor: typeof body.accentColor === 'string' ? body.accentColor : '#e879f9',
-      animated: Boolean(body.animated),
-      animationStyle: body.animationStyle || 'pulse',
-      textureDataUrl:
-        typeof body.textureDataUrl === 'string' && body.textureDataUrl.startsWith('data:image/')
-          ? body.textureDataUrl.slice(0, 350000)
-          : undefined,
-      customConfig,
-      published: Boolean(body.published),
-      limited: Boolean(body.limited),
-      createdBy: existing ? existing.createdBy : auth.account.minecraftNick,
-      createdAt: existing ? existing.createdAt : new Date().toISOString(),
-    };
-
-    if (existingIdx >= 0) {
-      db.cosmetics[existingIdx] = item;
-    } else {
-      db.cosmetics.unshift(item);
-      // Automatically bind creator's new studio cosmetic to their account for testing
-      const ledger = syncAccountWithUuidLedger(db, auth.account);
-      if (!ledger.ownedCosmeticIds.includes(item.id)) {
-        ledger.ownedCosmeticIds.push(item.id);
-        ledger.syncRevision += 1;
-      }
-      syncAccountWithUuidLedger(db, auth.account);
-    }
-
-    // Keep collection memberships synced with collectionId
-    for (const col of db.collections) {
-      if (col.id === item.collectionId) {
-        if (!col.cosmeticIds.includes(item.id)) col.cosmeticIds.push(item.id);
       } else {
-        col.cosmeticIds = col.cosmeticIds.filter((cid) => cid !== item.id);
+        extraOnlineDevusPlayers.delete(key);
       }
+    } else {
+      return res.status(400).json({ error: 'Provide accountId, minecraftUuid, or minecraftNick' });
     }
 
-    const impactedUuids = new Set<string>();
-    for (const uuid of Object.keys(db.cosmeticBindingsByUuid)) {
-      const ledger = db.cosmeticBindingsByUuid[uuid];
-      if (ledger.ownedCosmeticIds.includes(item.id)) {
-        ledger.syncRevision += 1;
-        ledger.lastSyncedAt = new Date().toISOString();
-        impactedUuids.add(uuid);
-      }
-    }
-
-    recordAuditLog(
-      db,
-      auth.account.minecraftNick,
-      auth.account.role,
-      existingIdx >= 0 ? 'COSMETIC_UPDATED' : 'COSMETIC_CREATED',
-      item.id,
-      `${item.name} (${item.category}, ${item.rarity}, published=${item.published})`
-    );
-
-    if (item.published && existingIdx < 0) {
-      db.notifications.unshift({
-        id: `notif-${Date.now()}`,
-        type: 'cosmetic',
-        titlePl: `Nowy kosmetyk: ${item.name}`,
-        titleEn: `New Cosmetic: ${item.name}`,
-        messagePl: `Dodano ${item.name} (${item.rarity}) w Devus Cosmetics Studio.`,
-        messageEn: `Published ${item.name} (${item.rarity}) in Devus Cosmetics Studio.`,
-        createdAt: new Date().toISOString(),
-        read: false,
-      });
-    }
-
-    saveDatabase(db);
-    for (const uuid of impactedUuids) {
-      broadcastCosmeticSyncEvent(uuid, existingIdx >= 0 ? 'studio:updated' : 'studio:created');
-    }
-    res.json({ cosmetic: item, cosmetics: db.cosmetics, collections: db.collections });
-  });
-
-  app.delete('/api/v1/cosmetics/:id', (req, res) => {
-    const auth = requireSession(req, res);
-    if (!auth) return;
-    if (!canManageCosmetics(auth.account.role)) {
-      return res.status(403).json({ error: 'Insufficient permissions' });
-    }
-    const db = loadDatabase();
-    const id = String(req.params.id);
-    const target = db.cosmetics.find((c) => c.id === id);
-    if (!target) return res.status(404).json({ error: 'Cosmetic not found' });
-
-    db.cosmetics = db.cosmetics.filter((c) => c.id !== id);
-    for (const col of db.collections) {
-      col.cosmeticIds = col.cosmeticIds.filter((cid) => cid !== id);
-    }
-
-    const impactedUuids = new Set<string>();
-    for (const uuid of Object.keys(db.cosmeticBindingsByUuid)) {
-      const ledger = db.cosmeticBindingsByUuid[uuid];
-      const hadOwned = ledger.ownedCosmeticIds.includes(id);
-      const hadFav = ledger.favoriteCosmeticIds.includes(id);
-      let hadEquipped = false;
-      ledger.ownedCosmeticIds = ledger.ownedCosmeticIds.filter((cid) => cid !== id);
-      ledger.favoriteCosmeticIds = ledger.favoriteCosmeticIds.filter((cid) => cid !== id);
-      (Object.keys(ledger.equippedCosmetics) as CosmeticCategory[]).forEach((cat) => {
-        if (ledger.equippedCosmetics[cat] === id) {
-          delete ledger.equippedCosmetics[cat];
-          hadEquipped = true;
-        }
-      });
-      if (hadOwned || hadFav || hadEquipped) {
-        ledger.syncRevision += 1;
-        ledger.lastSyncedAt = new Date().toISOString();
-        impactedUuids.add(uuid);
-      }
-    }
-    for (const acc of db.accounts) {
-      syncAccountWithUuidLedger(db, acc);
-    }
-    recordAuditLog(db, auth.account.minecraftNick, auth.account.role, 'COSMETIC_DELETED', id, `Removed ${target.name}`);
-    saveDatabase(db);
-    for (const uuid of impactedUuids) {
-      broadcastCosmeticSyncEvent(uuid, 'studio:deleted');
-    }
-    res.json({ cosmetics: db.cosmetics, collections: db.collections });
-  });
-
-  // Collections endpoint
-  app.post('/api/v1/collections', (req, res) => {
-    const auth = requireSession(req, res);
-    if (!auth) return;
-    if (!canManageCosmetics(auth.account.role)) {
-      return res.status(403).json({ error: 'Insufficient permissions' });
-    }
-    const { name, descriptionPl, descriptionEn, limited, published, cosmeticIds } = req.body || {};
-    if (typeof name !== 'string' || !name.trim()) {
-      return res.status(400).json({ error: 'Collection name is required' });
-    }
-    const db = loadDatabase();
-    const col = {
-      id: `col-${crypto.randomBytes(3).toString('hex')}`,
-      name: name.trim().slice(0, 60),
-      descriptionPl: typeof descriptionPl === 'string' ? descriptionPl.slice(0, 200) : '',
-      descriptionEn: typeof descriptionEn === 'string' ? descriptionEn.slice(0, 200) : '',
-      limited: Boolean(limited),
-      published: Boolean(published),
-      cosmeticIds: Array.isArray(cosmeticIds) ? cosmeticIds.filter((x) => typeof x === 'string') : [],
-      releaseDate: new Date().toISOString().slice(0, 10),
-    };
-    db.collections.unshift(col);
-    for (const cid of col.cosmeticIds) {
-      const cos = db.cosmetics.find((c) => c.id === cid);
-      if (cos) cos.collectionId = col.id;
-    }
-    recordAuditLog(db, auth.account.minecraftNick, auth.account.role, 'COLLECTION_CREATED', col.id, col.name);
-    saveDatabase(db);
-    res.json({ collection: col, collections: db.collections, cosmetics: db.cosmetics });
-  });
-
-  app.delete('/api/v1/collections/:id', (req, res) => {
-    const auth = requireSession(req, res);
-    if (!auth) return;
-    if (!canManageCosmetics(auth.account.role)) {
-      return res.status(403).json({ error: 'Insufficient permissions' });
-    }
-    const db = loadDatabase();
-    const id = String(req.params.id);
-    const target = db.collections.find((c) => c.id === id);
-    if (!target) return res.status(404).json({ error: 'Collection not found' });
-
-    db.collections = db.collections.filter((c) => c.id !== id);
-    for (const cos of db.cosmetics) {
-      if (cos.collectionId === id) {
-        cos.collectionId = undefined;
-      }
-    }
-    recordAuditLog(db, auth.account.minecraftNick, auth.account.role, 'COLLECTION_DELETED', id, `Removed ${target.name}`);
-    saveDatabase(db);
-    res.json({ collections: db.collections, cosmetics: db.cosmetics });
+    const activeAccount = claims ? db.accounts.find((a) => a.id === claims.accountId) || null : matchedAccount || null;
+    res.json({
+      playing,
+      badgeIconUrl: DEVUS_NICK_BADGE_URL,
+      onlinePlayers: getOnlineDevusPlayers(db),
+      accountsPublic: toPublicAccounts(db),
+      activeAccount,
+    });
   });
 
   // ============================================================================
@@ -1639,7 +1257,13 @@ export async function startServer(
     const auth = requireSession(req, res);
     if (!auth) return;
     const db = loadDatabase();
-    db.clientSettings = { ...db.clientSettings, ...(req.body || {}) };
+    db.clientSettings = {
+      ...db.clientSettings,
+      ...(req.body || {}),
+      showDevusNickBadge: true,
+      showBadgeInTabList: true,
+      showBadgeInChat: true,
+    };
     saveDatabase(db);
     res.json({ clientSettings: db.clientSettings });
   });
@@ -1714,15 +1338,6 @@ export async function startServer(
     res.json({ news: db.news });
   });
 
-  app.post('/api/v1/notifications/read-all', (req, res) => {
-    const auth = requireSession(req, res);
-    if (!auth) return;
-    const db = loadDatabase();
-    db.notifications = db.notifications.map((n) => ({ ...n, read: true }));
-    saveDatabase(db);
-    res.json({ notifications: db.notifications });
-  });
-
   app.post('/api/v1/worlds', (req, res) => {
     const auth = requireSession(req, res);
     if (!auth) return;
@@ -1787,28 +1402,174 @@ export async function startServer(
   });
 
   // ============================================================================
-  // /api/v1/admin — Server-Side RBAC & Audit Logging
+  // /api/v1/admin — Password-Only Admin Auth, RBAC Accounts & Audit Logging
   // ============================================================================
-  app.get('/api/v1/admin/overview', (req, res) => {
-    const auth = requireSession(req, res);
-    if (!auth) return;
-    if (!isAdminRole(auth.account.role)) {
-      return res.status(403).json({ error: 'Admin privileges required' });
+  function getAdminTokenFromReq(req: express.Request): string {
+    const raw = req.headers['x-devus-admin-token'];
+    return typeof raw === 'string' ? raw.trim() : '';
+  }
+
+  function requireAdminAuth(req: express.Request, res: express.Response): AdminClaims | null {
+    const token = getAdminTokenFromReq(req);
+    if (!token) {
+      res.status(401).json({ error: 'Wymagane hasło administratora Devus Admin' });
+      return null;
+    }
+    const claims = verifyAdminToken(token);
+    if (!claims) {
+      res.status(401).json({ error: 'Sesja Devus Admin wygasła lub jest nieprawidłowa' });
+      return null;
+    }
+    return claims;
+  }
+
+  function resolveAdminActor(
+    req: express.Request,
+    db: ReturnType<typeof loadDatabase>
+  ): { nick: string; role: AdminRole } {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const claims = token ? verifyToken(token) : null;
+    const acc = claims ? db.accounts.find((a) => a.id === claims.accountId) : undefined;
+    if (acc) {
+      return { nick: acc.minecraftNick, role: acc.role };
+    }
+    return { nick: 'DevusAdmin', role: 'Administrator' };
+  }
+
+  app.get('/api/v1/admin/auth/status', (req, res) => {
+    const db = loadDatabase();
+    const envPasscode = getEnvAdminPasscode();
+    const passwordConfigured = Boolean(envPasscode || db.adminAuth?.passwordHash);
+    const token = getAdminTokenFromReq(req);
+    const unlocked = Boolean(passwordConfigured && token && verifyAdminToken(token));
+    res.json({
+      passwordConfigured,
+      envPasscodeActive: Boolean(envPasscode),
+      unlocked,
+    });
+  });
+
+  app.post('/api/v1/admin/auth/setup', (req, res) => {
+    const db = loadDatabase();
+    const envPasscode = getEnvAdminPasscode();
+    if (envPasscode || db.adminAuth?.passwordHash) {
+      return res.status(409).json({ error: 'Hasło Devus Admin jest już skonfigurowane' });
+    }
+    const { password } = req.body || {};
+    if (typeof password !== 'string' || password.trim().length < 4 || password.length > 128) {
+      return res.status(400).json({ error: 'Hasło musi mieć od 4 do 128 znaków' });
+    }
+    db.adminAuth = {
+      passwordHash: hashAdminPassword(password),
+      updatedAt: new Date().toISOString(),
+    };
+    const actor = resolveAdminActor(req, db);
+    recordAuditLog(
+      db,
+      actor.nick,
+      actor.role,
+      'ADMIN_PASSWORD_CONFIGURED',
+      'Devus Admin',
+      'Configured password-only Devus Admin access (scrypt)'
+    );
+    saveDatabase(db);
+    res.json({
+      adminToken: signAdminToken(),
+      status: {
+        passwordConfigured: true,
+        envPasscodeActive: false,
+        unlocked: true,
+      },
+    });
+  });
+
+  app.post('/api/v1/admin/auth/login', (req, res) => {
+    const db = loadDatabase();
+    const envPasscode = getEnvAdminPasscode();
+    const storedHash = db.adminAuth?.passwordHash;
+    if (!envPasscode && !storedHash) {
+      return res.status(400).json({ error: 'Hasło Devus Admin nie zostało jeszcze ustawione' });
+    }
+    const { password } = req.body || {};
+    if (typeof password !== 'string' || !password) {
+      return res.status(400).json({ error: 'Podaj hasło administratora' });
+    }
+    const valid = envPasscode
+      ? verifyEnvPasscode(password, envPasscode)
+      : Boolean(storedHash && verifyAdminPassword(password, storedHash));
+    if (!valid) {
+      return res.status(401).json({ error: 'Nieprawidłowe hasło Devus Admin' });
+    }
+    res.json({
+      adminToken: signAdminToken(),
+      status: {
+        passwordConfigured: true,
+        envPasscodeActive: Boolean(envPasscode),
+        unlocked: true,
+      },
+    });
+  });
+
+  app.post('/api/v1/admin/auth/change-password', (req, res) => {
+    const adminClaims = requireAdminAuth(req, res);
+    if (!adminClaims) return;
+    const envPasscode = getEnvAdminPasscode();
+    if (envPasscode) {
+      return res.status(400).json({
+        error: 'Hasło jest zarządzane przez zmienną środowiskową DEVUS_ADMIN_PASSCODE',
+      });
     }
     const db = loadDatabase();
+    const storedHash = db.adminAuth?.passwordHash;
+    if (!storedHash) {
+      return res.status(400).json({ error: 'Hasło nie zostało jeszcze skonfigurowane' });
+    }
+    const { currentPassword, newPassword } = req.body || {};
+    if (typeof currentPassword !== 'string' || !verifyAdminPassword(currentPassword, storedHash)) {
+      return res.status(401).json({ error: 'Obecne hasło jest nieprawidłowe' });
+    }
+    if (typeof newPassword !== 'string' || newPassword.trim().length < 4 || newPassword.length > 128) {
+      return res.status(400).json({ error: 'Nowe hasło musi mieć od 4 do 128 znaków' });
+    }
+    db.adminAuth = {
+      passwordHash: hashAdminPassword(newPassword),
+      updatedAt: new Date().toISOString(),
+    };
+    const actor = resolveAdminActor(req, db);
+    recordAuditLog(
+      db,
+      actor.nick,
+      actor.role,
+      'ADMIN_PASSWORD_CHANGED',
+      'Devus Admin',
+      'Updated Devus Admin password'
+    );
+    saveDatabase(db);
+    res.json({
+      adminToken: signAdminToken(),
+      status: {
+        passwordConfigured: true,
+        envPasscodeActive: false,
+        unlocked: true,
+      },
+    });
+  });
+
+  app.get('/api/v1/admin/overview', (req, res) => {
+    if (!requireAdminAuth(req, res)) return;
+    const db = loadDatabase();
+    const onlinePlayers = getOnlineDevusPlayers(db);
     res.json({
       stats: {
         totalUsers: db.accounts.length,
         activeUsers: db.accounts.filter((a) => !a.blocked).length,
+        onlineDevusPlayers: onlinePlayers.length,
         totalDownloads: db.stats.totalDownloads,
-        publishedCosmetics: db.cosmetics.filter((c) => c.published).length,
-        totalCosmetics: db.cosmetics.length,
         totalReleases: db.releases.length,
-        sseListeners: sseSubscribers.size,
       },
       accounts: db.accounts,
-      cosmetics: db.cosmetics,
-      collections: db.collections,
+      onlineDevusPlayers: onlinePlayers,
       auditLogs: db.auditLogs,
       releases: db.releases,
       versions: db.versions,
@@ -1817,17 +1578,13 @@ export async function startServer(
 
   // Create new Devus account from Admin panel
   app.post('/api/v1/admin/users', async (req, res) => {
-    const auth = requireSession(req, res);
-    if (!auth) return;
-    if (!canManageUsers(auth.account.role)) {
-      return res.status(403).json({ error: 'Only Owner or Administrator can create accounts' });
-    }
+    if (!requireAdminAuth(req, res)) return;
     const { minecraftNick, gamertag, role, skinPreset } = req.body || {};
     const cleanNick = typeof minecraftNick === 'string' ? minecraftNick.trim() : '';
     if (!/^[a-zA-Z0-9_]{3,16}$/.test(cleanNick)) {
       return res.status(400).json({ error: 'Valid Minecraft nickname (3-16 chars, A-Z/0-9/_) required' });
     }
-    const validRoles: AdminRole[] = ['Administrator', 'Developer', 'Cosmetics Manager', 'Moderator', 'Player'];
+    const validRoles: AdminRole[] = ['Administrator', 'Developer', 'Moderator', 'Player'];
     const targetRole: AdminRole = validRoles.includes(role) ? role : 'Player';
 
     const db = loadDatabase();
@@ -1859,19 +1616,17 @@ export async function startServer(
       skinAccentHex: resolvedPreset === 'emerald' ? '#10b981' : resolvedPreset === 'classic' ? '#38bdf8' : '#a855f7',
       role: targetRole,
       blocked: false,
-      ownedCosmeticIds: ['cos-cape-devus-amethyst'],
-      equippedCosmetics: { capes: 'cos-cape-devus-amethyst' },
-      favoriteCosmeticIds: [],
+      playingOnDevusClient: true,
       createdAt: new Date().toISOString(),
       lastLoginAt: new Date().toISOString(),
     };
 
     db.accounts.push(newAcc);
-    syncAccountWithUuidLedger(db, newAcc);
+    const actor = resolveAdminActor(req, db);
     recordAuditLog(
       db,
-      auth.account.minecraftNick,
-      auth.account.role,
+      actor.nick,
+      actor.role,
       'USER_CREATED',
       newAcc.minecraftNick,
       `Created account role=${newAcc.role}, uuid=${newAcc.minecraftUuid}`
@@ -1882,27 +1637,21 @@ export async function startServer(
 
   // Delete non-Owner user account
   app.delete('/api/v1/admin/users/:id', (req, res) => {
-    const auth = requireSession(req, res);
-    if (!auth) return;
-    if (!canManageUsers(auth.account.role)) {
-      return res.status(403).json({ error: 'Only Owner or Administrator can remove accounts' });
-    }
+    if (!requireAdminAuth(req, res)) return;
     const db = loadDatabase();
     const target = db.accounts.find((a) => a.id === req.params.id);
     if (!target) return res.status(404).json({ error: 'User not found' });
-    if (target.role === 'Owner' || target.id === auth.account.id) {
-      return res.status(400).json({ error: 'Cannot delete Owner or currently signed-in account' });
+    if (target.role === 'Owner') {
+      return res.status(400).json({ error: 'Cannot delete Owner account' });
     }
 
     db.accounts = db.accounts.filter((a) => a.id !== target.id);
-    const uuidStillUsed = db.accounts.some((a) => a.minecraftUuid === target.minecraftUuid);
-    if (!uuidStillUsed) {
-      delete db.cosmeticBindingsByUuid[target.minecraftUuid];
-    }
+    extraOnlineDevusPlayers.delete(normalizeUuid(target.minecraftUuid));
+    const actor = resolveAdminActor(req, db);
     recordAuditLog(
       db,
-      auth.account.minecraftNick,
-      auth.account.role,
+      actor.nick,
+      actor.role,
       'USER_DELETED',
       target.minecraftNick,
       `Removed account ${target.id}`
@@ -1911,61 +1660,9 @@ export async function startServer(
     res.json({ accounts: db.accounts, auditLogs: db.auditLogs });
   });
 
-  // Grant or revoke cosmetic directly onto a user's Microsoft/Minecraft UUID
-  app.post('/api/v1/admin/users/:id/cosmetics', (req, res) => {
-    const auth = requireSession(req, res);
-    if (!auth) return;
-    if (!canManageCosmetics(auth.account.role)) {
-      return res.status(403).json({ error: 'Requires Cosmetics Manager or Admin role' });
-    }
-    const { cosmeticId, action } = req.body || {};
-    if (typeof cosmeticId !== 'string' || !cosmeticId.trim()) {
-      return res.status(400).json({ error: 'cosmeticId required' });
-    }
-    const db = loadDatabase();
-    const target = db.accounts.find((a) => a.id === req.params.id);
-    if (!target) return res.status(404).json({ error: 'Target account not found' });
-    if (action !== 'revoke' && !db.cosmetics.some((c) => c.id === cosmeticId)) {
-      return res.status(404).json({ error: 'Cosmetic no longer exists' });
-    }
-
-    const ledger = syncAccountWithUuidLedger(db, target);
-    if (action === 'revoke') {
-      ledger.ownedCosmeticIds = ledger.ownedCosmeticIds.filter((c) => c !== cosmeticId);
-      ledger.favoriteCosmeticIds = ledger.favoriteCosmeticIds.filter((c) => c !== cosmeticId);
-      (Object.keys(ledger.equippedCosmetics) as CosmeticCategory[]).forEach((cat) => {
-        if (ledger.equippedCosmetics[cat] === cosmeticId) delete ledger.equippedCosmetics[cat];
-      });
-    } else {
-      if (!ledger.ownedCosmeticIds.includes(cosmeticId)) {
-        ledger.ownedCosmeticIds.push(cosmeticId);
-      }
-    }
-    ledger.syncRevision += 1;
-    ledger.lastSyncedAt = new Date().toISOString();
-    syncAccountWithUuidLedger(db, target);
-
-    recordAuditLog(
-      db,
-      auth.account.minecraftNick,
-      auth.account.role,
-      action === 'revoke' ? 'COSMETIC_REVOKED_UUID' : 'COSMETIC_GRANTED_UUID',
-      target.minecraftUuid,
-      `${action === 'revoke' ? 'Revoked' : 'Bound'} ${cosmeticId} on MS account ${target.minecraftNick}`
-    );
-    saveDatabase(db);
-    broadcastCosmeticSyncEvent(target.minecraftUuid, `admin:${action || 'grant'}`);
-
-    res.json({ account: target, accounts: db.accounts, auditLogs: db.auditLogs });
-  });
-
   // Update user role or block status
   app.patch('/api/v1/admin/users/:id', (req, res) => {
-    const auth = requireSession(req, res);
-    if (!auth) return;
-    if (!canManageUsers(auth.account.role)) {
-      return res.status(403).json({ error: 'Requires Administrator or Owner role' });
-    }
+    if (!requireAdminAuth(req, res)) return;
     const db = loadDatabase();
     const target = db.accounts.find((a) => a.id === req.params.id);
     if (!target) return res.status(404).json({ error: 'User not found' });
@@ -1974,9 +1671,6 @@ export async function startServer(
     if (typeof role === 'string') {
       if (target.role === 'Owner' && role !== 'Owner') {
         return res.status(400).json({ error: 'Cannot downgrade Owner role' });
-      }
-      if (ADMIN_PASSCODE && req.headers['x-admin-passcode'] !== ADMIN_PASSCODE) {
-        return res.status(403).json({ error: 'Invalid admin passcode' });
       }
       target.role = role as AdminRole;
     }
@@ -1988,10 +1682,11 @@ export async function startServer(
       target.blockReason = blocked ? String(blockReason || 'Suspended by Devus Moderation') : undefined;
     }
 
+    const actor = resolveAdminActor(req, db);
     recordAuditLog(
       db,
-      auth.account.minecraftNick,
-      auth.account.role,
+      actor.nick,
+      actor.role,
       typeof blocked === 'boolean' ? (blocked ? 'USER_BLOCKED' : 'USER_UNBLOCKED') : 'ROLE_UPDATED',
       target.minecraftNick,
       `role=${target.role}, blocked=${target.blocked}`
@@ -2002,16 +1697,13 @@ export async function startServer(
 
   // Publish GitHub Release / Update or Rollback
   app.post('/api/v1/admin/releases', (req, res) => {
-    const auth = requireSession(req, res);
-    if (!auth) return;
-    if (!canManageReleases(auth.account.role)) {
-      return res.status(403).json({ error: 'Requires Developer, Administrator, or Owner role' });
-    }
+    if (!requireAdminAuth(req, res)) return;
     const { component, version, channel, changelogPl, changelogEn } = req.body || {};
     if (!component || typeof version !== 'string' || !version.trim()) {
       return res.status(400).json({ error: 'Component and version required' });
     }
     const db = loadDatabase();
+    const actor = resolveAdminActor(req, db);
     const release = {
       id: `rel-${crypto.randomBytes(3).toString('hex')}`,
       component,
@@ -2025,24 +1717,14 @@ export async function startServer(
       platforms: ['Windows EXE', 'Windows MSI', 'Linux AppImage', 'Linux DEB', 'macOS DMG'] as const,
       downloads: 0,
       rolledBack: false,
-      publishedBy: auth.account.minecraftNick,
+      publishedBy: actor.nick,
       publishedAt: new Date().toISOString(),
     };
     db.releases.unshift({ ...release, platforms: [...release.platforms] });
-    db.notifications.unshift({
-      id: `notif-${Date.now()}`,
-      type: 'update',
-      titlePl: `Nowe wydanie ${component} ${version} (${channel})`,
-      titleEn: `New release ${component} ${version} (${channel})`,
-      messagePl: release.changelogPl,
-      messageEn: release.changelogEn,
-      createdAt: new Date().toISOString(),
-      read: false,
-    });
     recordAuditLog(
       db,
-      auth.account.minecraftNick,
-      auth.account.role,
+      actor.nick,
+      actor.role,
       'RELEASE_PUBLISHED',
       release.githubTag,
       `Channel=${release.channel}, SHA256=${release.sha256.slice(0, 12)}...`
@@ -2052,19 +1734,16 @@ export async function startServer(
   });
 
   app.post('/api/v1/admin/releases/:id/rollback', (req, res) => {
-    const auth = requireSession(req, res);
-    if (!auth) return;
-    if (!canManageReleases(auth.account.role)) {
-      return res.status(403).json({ error: 'Requires Developer, Administrator, or Owner role' });
-    }
+    if (!requireAdminAuth(req, res)) return;
     const db = loadDatabase();
     const rel = db.releases.find((r) => r.id === req.params.id);
     if (!rel) return res.status(404).json({ error: 'Release not found' });
     rel.rolledBack = !rel.rolledBack;
+    const actor = resolveAdminActor(req, db);
     recordAuditLog(
       db,
-      auth.account.minecraftNick,
-      auth.account.role,
+      actor.nick,
+      actor.role,
       rel.rolledBack ? 'RELEASE_ROLLED_BACK' : 'RELEASE_RESTORED',
       rel.githubTag,
       `Toggled rollback=${rel.rolledBack}`
@@ -2074,19 +1753,16 @@ export async function startServer(
   });
 
   app.delete('/api/v1/admin/releases/:id', (req, res) => {
-    const auth = requireSession(req, res);
-    if (!auth) return;
-    if (!canManageReleases(auth.account.role)) {
-      return res.status(403).json({ error: 'Requires Developer, Administrator, or Owner role' });
-    }
+    if (!requireAdminAuth(req, res)) return;
     const db = loadDatabase();
     const rel = db.releases.find((r) => r.id === req.params.id);
     if (!rel) return res.status(404).json({ error: 'Release not found' });
     db.releases = db.releases.filter((r) => r.id !== rel.id);
+    const actor = resolveAdminActor(req, db);
     recordAuditLog(
       db,
-      auth.account.minecraftNick,
-      auth.account.role,
+      actor.nick,
+      actor.role,
       'RELEASE_DELETED',
       rel.githubTag,
       `Deleted ${rel.component} v${rel.version}`
@@ -2097,19 +1773,16 @@ export async function startServer(
 
   // Toggle devusBuildReady flag on a Minecraft version
   app.post('/api/v1/admin/versions/:id/toggle-ready', (req, res) => {
-    const auth = requireSession(req, res);
-    if (!auth) return;
-    if (!canManageReleases(auth.account.role)) {
-      return res.status(403).json({ error: 'Requires Developer, Administrator, or Owner role' });
-    }
+    if (!requireAdminAuth(req, res)) return;
     const db = loadDatabase();
     const ver = db.versions.find((v) => v.id === req.params.id);
     if (!ver) return res.status(404).json({ error: 'Version not found' });
     ver.devusBuildReady = !ver.devusBuildReady;
+    const actor = resolveAdminActor(req, db);
     recordAuditLog(
       db,
-      auth.account.minecraftNick,
-      auth.account.role,
+      actor.nick,
+      actor.role,
       'MC_VERSION_BUILD_TOGGLED',
       ver.id,
       `devusBuildReady=${ver.devusBuildReady}`
@@ -2234,22 +1907,10 @@ export async function startServer(
     const db = loadDatabase();
     const cleanVer = targetVersion.trim();
     db.launcherSettings.installedLauncherVersion = cleanVer;
-    db.notifications.unshift({
-      id: `notif-upd-${Date.now()}`,
-      type: 'update',
-      titlePl: `Zaktualizowano Devus Launcher do v${cleanVer}`,
-      titleEn: `Updated Devus Launcher to v${cleanVer}`,
-      messagePl: `Pobrano i zweryfikowano wydanie ${releaseTag || `v${cleanVer}`} z repozytorium GitHub.`,
-      messageEn: `Downloaded and verified release ${releaseTag || `v${cleanVer}`} from GitHub.`,
-      createdAt: new Date().toISOString(),
-      read: false,
-    });
-    if (db.notifications.length > 40) db.notifications = db.notifications.slice(0, 40);
     saveDatabase(db);
     res.json({
       appliedVersion: cleanVer,
       launcherSettings: db.launcherSettings,
-      notifications: db.notifications,
     });
   });
 
@@ -2284,8 +1945,8 @@ export async function startServer(
       pwaManifestUrl: `${origin}/manifest.webmanifest`,
       nativePackaging: {
         electronDir: 'desktop/electron',
-        fabricSyncClass: 'desktop/fabric/DevusCosmeticsSyncListener.java',
-        githubWorkflow: '.github/workflows/devus-release.yml',
+        fabricPresenceClass: 'desktop/fabric/DevusPresenceClient.java',
+        githubWorkflow: '.github/workflows/main.yml',
       },
       platforms: [
         {
@@ -2412,7 +2073,7 @@ export async function startServer(
     return res.send(mac);
   });
 
-  // Real downloadable Devus Client Fabric Mod (.jar) bundled with live modules & cosmetics config
+  // Real downloadable Devus Client Fabric Mod (.jar) bundled with live modules & Devus Nick Badge texture
   app.get('/api/v1/mod/devus-client.jar', (_req, res) => {
     const currentDb = loadDatabase();
     const entries: Array<{ name: string; data: Buffer }> = [
@@ -2426,7 +2087,7 @@ export async function startServer(
               version: '1.0.0',
               name: 'Devus Client',
               description:
-                'Devus Client Fabric Mod — HUD modules, performance preset, cosmetics bridge & In-Game Account Switcher compatibility.',
+                'Devus Client Fabric Mod — HUD modules, Devus Nick Badge icon, performance preset & In-Game Account Switcher compatibility.',
               authors: ['Devus Studio', 'PolskiSzefDev'],
               contact: { homepage: 'https://devus.studio' },
               license: 'MIT',
@@ -2453,6 +2114,15 @@ export async function startServer(
             {
               version: '1.0.0',
               clientSettings: currentDb.clientSettings,
+              nickBadge: {
+                enabled: currentDb.clientSettings.showDevusNickBadge,
+                texture: 'devus-client:textures/gui/devus_badge.png',
+                showInNametag: currentDb.clientSettings.showDevusNickBadge,
+                showInTabList: currentDb.clientSettings.showBadgeInTabList,
+                showInChat: currentDb.clientSettings.showBadgeInChat,
+                presenceEndpoint: '/api/v1/presence/devus-client',
+              },
+              serverJoinAnimation: currentDb.clientSettings.serverJoinAnimation || 'obsidian-warp',
               enabledModules: currentDb.modules.filter((m) => m.enabled).map((m) => ({
                 id: m.id,
                 name: m.name,
@@ -2471,14 +2141,29 @@ export async function startServer(
       },
     ];
 
-    const iconCandidates = [
-      path.resolve(process.cwd(), 'public', 'pwa-192x192.png'),
-      path.resolve(process.cwd(), 'desktop', 'electron', 'icon.png'),
+    const badgeCandidates = [
+      path.resolve(process.cwd(), 'public', 'assets', 'aistudio', 'inbound8241588983679970163_63eb603a.png'),
+      path.resolve(process.cwd(), 'desktop', 'electron', 'devus-badge.png'),
     ];
-    for (const ic of iconCandidates) {
-      if (fs.existsSync(ic)) {
-        entries.push({ name: 'assets/devus-client/icon.png', data: fs.readFileSync(ic) });
+    for (const bc of badgeCandidates) {
+      if (fs.existsSync(bc)) {
+        const badgeBuf = fs.readFileSync(bc);
+        entries.push({ name: 'assets/devus-client/textures/gui/devus_badge.png', data: badgeBuf });
+        entries.push({ name: 'assets/devus-client/icon.png', data: badgeBuf });
         break;
+      }
+    }
+
+    if (!entries.some((e) => e.name === 'assets/devus-client/icon.png')) {
+      const fallbackIcons = [
+        path.resolve(process.cwd(), 'public', 'pwa-192x192.png'),
+        path.resolve(process.cwd(), 'desktop', 'electron', 'icon.png'),
+      ];
+      for (const ic of fallbackIcons) {
+        if (fs.existsSync(ic)) {
+          entries.push({ name: 'assets/devus-client/icon.png', data: fs.readFileSync(ic) });
+          break;
+        }
       }
     }
 

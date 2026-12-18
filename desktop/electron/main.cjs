@@ -11,6 +11,27 @@ const DEFAULT_GITHUB_REPO = process.env.DEVUS_GITHUB_REPO || '';
 
 let embeddedHttpServer = null;
 let mainWindow = null;
+let activeApiBaseUrl = '';
+
+async function reportDevusPresence(playing, info) {
+  if (!activeApiBaseUrl) return;
+  try {
+    await fetch(`${activeApiBaseUrl}/api/v1/presence/devus-client`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        playing: Boolean(playing),
+        minecraftNick: info?.nick || 'Player',
+        minecraftUuid: info?.uuid || '',
+        profileName: info?.profileName || 'Devus Client',
+        mcVersion: info?.mcVersion || '1.21.4',
+      }),
+      signal: AbortSignal.timeout(2500),
+    });
+  } catch {
+    // Ignore local presence sync network failure
+  }
+}
 
 function findBundledAppDist() {
   const candidates = [
@@ -435,7 +456,7 @@ function stageDevusClientMod(gameDir, mcVer, payload) {
           id: 'devus-client',
           version: '1.0.0',
           name: 'Devus Client',
-          description: 'Devus Client Ultimate Mod — HUD, Cosmetics Sync & In-Game Account Switcher integration.',
+          description: 'Devus Client Ultimate Mod — HUD, Devus Nick Badge & In-Game Account Switcher integration.',
           authors: ['Devus Studio', 'PolskiSzefDev'],
           contact: { homepage: 'https://devus.studio' },
           license: 'MIT',
@@ -452,14 +473,32 @@ function stageDevusClientMod(gameDir, mcVer, payload) {
     },
   ];
 
-  const iconCandidates = [
-    path.join(__dirname, 'icon.png'),
-    path.join(process.resourcesPath || '', 'icon.png'),
+  const badgeCandidates = [
+    path.join(__dirname, 'devus-badge.png'),
+    path.join(process.resourcesPath || '', 'devus-badge.png'),
+    path.resolve(__dirname, '../../public/assets/aistudio/inbound8241588983679970163_63eb603a.png'),
   ];
-  for (const ic of iconCandidates) {
-    if (ic && fs.existsSync(ic)) {
-      entries.push({ name: 'assets/devus-client/icon.png', data: fs.readFileSync(ic) });
+  let badgeInjected = false;
+  for (const bc of badgeCandidates) {
+    if (bc && fs.existsSync(bc)) {
+      const buf = fs.readFileSync(bc);
+      entries.push({ name: 'assets/devus-client/textures/gui/devus_badge.png', data: buf });
+      entries.push({ name: 'assets/devus-client/icon.png', data: buf });
+      badgeInjected = true;
       break;
+    }
+  }
+
+  if (!badgeInjected) {
+    const iconCandidates = [
+      path.join(__dirname, 'icon.png'),
+      path.join(process.resourcesPath || '', 'icon.png'),
+    ];
+    for (const ic of iconCandidates) {
+      if (ic && fs.existsSync(ic)) {
+        entries.push({ name: 'assets/devus-client/icon.png', data: fs.readFileSync(ic) });
+        break;
+      }
     }
   }
 
@@ -474,7 +513,17 @@ function stageDevusClientMod(gameDir, mcVer, payload) {
         minecraftVersion: mcVer,
         accountNick: payload?.minecraftNick || 'Player',
         accountUuid: payload?.minecraftUuid || '',
-        equippedCosmetics: payload?.cosmetics || {},
+        nickBadge: {
+          enabled: true,
+          texture: 'devus-client:textures/gui/devus_badge.png',
+          showInNametag: true,
+          showInTabList: true,
+          showInChat: true,
+          presenceEndpoint: activeApiBaseUrl
+            ? `${activeApiBaseUrl}/api/v1/presence/devus-client`
+            : '/api/v1/presence/devus-client',
+        },
+        serverJoinAnimation: payload?.serverJoinAnimation || 'obsidian-warp',
         updatedAt: new Date().toISOString(),
       },
       null,
@@ -598,6 +647,7 @@ if (!gotLock) {
     try {
       const target = await resolveLauncherTarget();
       baseUrl = target.baseUrl;
+      activeApiBaseUrl = baseUrl;
       launcherUrl = target.launcherUrl;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -968,6 +1018,9 @@ if (!gotLock) {
         '--versionType',
         'Devus Client',
       ];
+      if (payload?.quickPlayServer && typeof payload.quickPlayServer === 'string' && payload.quickPlayServer.trim()) {
+        args.push('--quickPlayMultiplayer', payload.quickPlayServer.trim());
+      }
 
       const child = spawn(javaBin, args, {
         cwd: gameDir,
@@ -994,6 +1047,12 @@ if (!gotLock) {
           done({ launched: false, error: err.message });
         });
         child.once('exit', (code) => {
+          reportDevusPresence(false, {
+            nick,
+            uuid,
+            profileName: payload?.profileName,
+            mcVersion: mcVer,
+          });
           if (code !== 0) {
             done({
               launched: false,
@@ -1018,6 +1077,12 @@ if (!gotLock) {
       });
 
       if (launchOutcome.launched) {
+        reportDevusPresence(true, {
+          nick,
+          uuid,
+          profileName: payload?.profileName,
+          mcVersion: mcVer,
+        });
         emitLaunchProgress(100, `Minecraft ${mcVer} uruchomiony z ${profileFolderLabel}/!`);
         if (payload?.minimizeOnLaunch && mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.minimize();

@@ -3,12 +3,9 @@ import type {
   ClientProfile,
   ClientSettings,
   ComponentVersionManifest,
-  CosmeticCollection,
-  CosmeticItem,
   DevusAccount,
   DevusModule,
-  EcosystemNotification,
-  EquippedCosmetics,
+  DevusOnlinePlayer,
   LauncherSettings,
   MinecraftVersionRecord,
   MultiplayerServer,
@@ -17,18 +14,6 @@ import type {
   SingleplayerWorld,
   UpdateChannel,
 } from '../shared/types';
-
-export interface CosmeticSyncPayload {
-  minecraftUuid: string;
-  msAccountId: string;
-  ownedCosmeticIds: string[];
-  equippedCosmetics: EquippedCosmetics;
-  favoriteCosmeticIds: string[];
-  syncRevision: number;
-  lastSyncedAt: string;
-  boundDeviceIds?: string[];
-  entitlementProof: string | null;
-}
 
 export interface EcosystemStateResponse {
   compatibility: ComponentVersionManifest;
@@ -42,17 +27,18 @@ export interface EcosystemStateResponse {
     skinAccentHex: string;
     role: AdminRole;
     blocked: boolean;
+    playingOnDevusClient?: boolean;
+    activeProfileName?: string;
+    activeMcVersion?: string;
     lastLoginAt: string;
   }>;
   activeAccount: DevusAccount | null;
-  cosmetics: CosmeticItem[];
-  collections: CosmeticCollection[];
+  onlineDevusPlayers: DevusOnlinePlayer[];
   profiles: ClientProfile[];
   modules: DevusModule[];
   versions: MinecraftVersionRecord[];
   releases: ReleaseRecord[];
   news: NewsItem[];
-  notifications: EcosystemNotification[];
   launcherSettings: LauncherSettings;
   clientSettings: ClientSettings;
   worlds: SingleplayerWorld[];
@@ -69,7 +55,6 @@ export interface MicrosoftLoginResponse {
     javaEditionOwnership: boolean;
   };
   account: DevusAccount;
-  cosmeticSync: CosmeticSyncPayload;
 }
 
 export interface MicrosoftOAuthStatusResponse {
@@ -78,7 +63,15 @@ export interface MicrosoftOAuthStatusResponse {
   redirectUri: string;
   devusSessionToken?: string;
   account?: DevusAccount;
-  cosmeticSync?: CosmeticSyncPayload;
+}
+
+export interface DevusPresenceResponse {
+  playing?: boolean;
+  badgeIconUrl: string;
+  onlinePlayers: DevusOnlinePlayer[];
+  showDevusNickBadge?: boolean;
+  accountsPublic?: EcosystemStateResponse['accountsPublic'];
+  activeAccount?: DevusAccount | null;
 }
 
 export interface GithubReleaseCheckResponse {
@@ -96,9 +89,15 @@ export interface GithubReleaseCheckResponse {
   assets: Array<{ name: string; url: string; size: number }>;
 }
 
+export interface AdminAuthStatusResponse {
+  passwordConfigured: boolean;
+  envPasscodeActive: boolean;
+  unlocked: boolean;
+}
+
 class DevusApiClient {
   private bearerToken: string | null = null;
-  private eventSource: EventSource | null = null;
+  private adminToken: string | null = null;
 
   setToken(token: string | null) {
     this.bearerToken = token;
@@ -106,6 +105,18 @@ class DevusApiClient {
 
   getToken(): string | null {
     return this.bearerToken;
+  }
+
+  setAdminToken(token: string | null) {
+    this.adminToken = token;
+  }
+
+  getAdminToken(): string | null {
+    return this.adminToken;
+  }
+
+  clearAdminToken() {
+    this.adminToken = null;
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -116,10 +127,16 @@ class DevusApiClient {
     if (this.bearerToken) {
       headers.Authorization = `Bearer ${this.bearerToken}`;
     }
+    if (this.adminToken) {
+      headers['x-devus-admin-token'] = this.adminToken;
+    }
     const resp = await fetch(path, { ...init, headers });
     const text = await resp.text();
     const data = text ? JSON.parse(text) : {};
     if (!resp.ok) {
+      if (resp.status === 401 && path.startsWith('/api/v1/admin')) {
+        this.adminToken = null;
+      }
       throw new Error(data.error || `HTTP ${resp.status}`);
     }
     return data as T;
@@ -142,7 +159,7 @@ class DevusApiClient {
     });
   }
 
-  refreshSession(): Promise<{ account: DevusAccount; cosmeticSync: CosmeticSyncPayload }> {
+  refreshSession(): Promise<{ account: DevusAccount }> {
     return this.request('/api/v1/auth/session/refresh', { method: 'POST' });
   }
 
@@ -167,6 +184,24 @@ class DevusApiClient {
     await fetch('/api/auth/microsoft/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
   }
 
+  getDevusClientPresence(): Promise<DevusPresenceResponse> {
+    return this.request('/api/v1/presence/devus-client');
+  }
+
+  updateDevusClientPresence(payload: {
+    playing: boolean;
+    accountId?: string;
+    minecraftUuid?: string;
+    minecraftNick?: string;
+    profileName?: string;
+    mcVersion?: string;
+  }): Promise<DevusPresenceResponse> {
+    return this.request('/api/v1/presence/devus-client', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
   checkGithubReleaseUpdate(repo?: string): Promise<GithubReleaseCheckResponse> {
     const qs = repo ? `?repo=${encodeURIComponent(repo)}` : '';
     return this.request(`/api/v1/updates/github/check${qs}`);
@@ -175,60 +210,11 @@ class DevusApiClient {
   applyGithubUpdate(targetVersion: string, releaseTag?: string): Promise<{
     appliedVersion: string;
     launcherSettings: LauncherSettings;
-    notifications: EcosystemNotification[];
   }> {
     return this.request('/api/v1/updates/github/apply', {
       method: 'POST',
       body: JSON.stringify({ targetVersion, releaseTag }),
     });
-  }
-
-  fetchAccountCosmeticsByUuid(minecraftUuid: string): Promise<CosmeticSyncPayload & { bound: boolean }> {
-    return this.request(`/api/v1/cosmetics/account/${encodeURIComponent(minecraftUuid)}`);
-  }
-
-  equipCosmetic(
-    category: CosmeticItem['category'],
-    cosmeticId: string | undefined,
-    action: 'equip' | 'unequip' | 'favorite' = 'equip'
-  ): Promise<{ account: DevusAccount; cosmeticSync: CosmeticSyncPayload }> {
-    return this.request('/api/v1/cosmetics/account/equip', {
-      method: 'POST',
-      body: JSON.stringify({ category, cosmeticId, action }),
-    });
-  }
-
-  unlockCosmetic(cosmeticId: string): Promise<{ account: DevusAccount; cosmeticSync: CosmeticSyncPayload }> {
-    return this.request('/api/v1/cosmetics/account/unlock', {
-      method: 'POST',
-      body: JSON.stringify({ cosmeticId }),
-    });
-  }
-
-  saveCosmeticStudioItem(
-    item: Partial<CosmeticItem>
-  ): Promise<{ cosmetic: CosmeticItem; cosmetics: CosmeticItem[]; collections?: CosmeticCollection[] }> {
-    return this.request('/api/v1/cosmetics', {
-      method: 'POST',
-      body: JSON.stringify(item),
-    });
-  }
-
-  deleteCosmetic(id: string): Promise<{ cosmetics: CosmeticItem[]; collections?: CosmeticCollection[] }> {
-    return this.request(`/api/v1/cosmetics/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  }
-
-  createCollection(
-    payload: Partial<CosmeticCollection>
-  ): Promise<{ collection: CosmeticCollection; collections: CosmeticCollection[]; cosmetics?: CosmeticItem[] }> {
-    return this.request('/api/v1/collections', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  }
-
-  deleteCollection(id: string): Promise<{ collections: CosmeticCollection[]; cosmetics?: CosmeticItem[] }> {
-    return this.request(`/api/v1/collections/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
   saveProfile(profile: Partial<ClientProfile>): Promise<{ profile: ClientProfile; profiles: ClientProfile[] }> {
@@ -347,10 +333,6 @@ class DevusApiClient {
     });
   }
 
-  markAllNotificationsRead(): Promise<{ notifications: EcosystemNotification[] }> {
-    return this.request('/api/v1/notifications/read-all', { method: 'POST' });
-  }
-
   createWorld(payload: { name: string; gameMode: string; mcVersion: string; seed?: string }): Promise<{ worlds: SingleplayerWorld[] }> {
     return this.request('/api/v1/worlds', { method: 'POST', body: JSON.stringify(payload) });
   }
@@ -367,19 +349,59 @@ class DevusApiClient {
     return this.request(`/api/v1/servers/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
+  getAdminAuthStatus(): Promise<AdminAuthStatusResponse> {
+    return this.request('/api/v1/admin/auth/status');
+  }
+
+  async setupAdminPassword(password: string): Promise<{ adminToken: string; status: AdminAuthStatusResponse }> {
+    const res = await this.request<{ adminToken: string; status: AdminAuthStatusResponse }>(
+      '/api/v1/admin/auth/setup',
+      {
+        method: 'POST',
+        body: JSON.stringify({ password }),
+      }
+    );
+    this.adminToken = res.adminToken;
+    return res;
+  }
+
+  async loginAdminPassword(password: string): Promise<{ adminToken: string; status: AdminAuthStatusResponse }> {
+    const res = await this.request<{ adminToken: string; status: AdminAuthStatusResponse }>(
+      '/api/v1/admin/auth/login',
+      {
+        method: 'POST',
+        body: JSON.stringify({ password }),
+      }
+    );
+    this.adminToken = res.adminToken;
+    return res;
+  }
+
+  async changeAdminPassword(
+    currentPassword: string,
+    newPassword: string
+  ): Promise<{ adminToken: string; status: AdminAuthStatusResponse }> {
+    const res = await this.request<{ adminToken: string; status: AdminAuthStatusResponse }>(
+      '/api/v1/admin/auth/change-password',
+      {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      }
+    );
+    this.adminToken = res.adminToken;
+    return res;
+  }
+
   fetchAdminOverview(): Promise<{
     stats: {
       totalUsers: number;
       activeUsers: number;
+      onlineDevusPlayers: number;
       totalDownloads: number;
-      publishedCosmetics: number;
-      totalCosmetics: number;
       totalReleases: number;
-      sseListeners: number;
     };
     accounts: DevusAccount[];
-    cosmetics: CosmeticItem[];
-    collections: CosmeticCollection[];
+    onlineDevusPlayers: DevusOnlinePlayer[];
     auditLogs: Array<{
       id: string;
       actorNick: string;
@@ -410,17 +432,6 @@ class DevusApiClient {
   adminDeleteUser(accountId: string): Promise<{ accounts: DevusAccount[]; auditLogs: unknown[] }> {
     return this.request(`/api/v1/admin/users/${encodeURIComponent(accountId)}`, {
       method: 'DELETE',
-    });
-  }
-
-  adminGrantOrRevokeCosmetic(
-    accountId: string,
-    cosmeticId: string,
-    action: 'grant' | 'revoke'
-  ): Promise<{ accounts: DevusAccount[]; auditLogs: unknown[] }> {
-    return this.request(`/api/v1/admin/users/${encodeURIComponent(accountId)}/cosmetics`, {
-      method: 'POST',
-      body: JSON.stringify({ cosmeticId, action }),
     });
   }
 
@@ -463,37 +474,6 @@ class DevusApiClient {
     return this.request(`/api/v1/admin/versions/${encodeURIComponent(versionId)}/toggle-ready`, {
       method: 'POST',
     });
-  }
-
-  /**
-   * Client-side SSE listener for account-bound cosmetics sync.
-   * Automatically receives updates when cosmetics are modified on another device or granted in Devus Admin.
-   */
-  subscribeCosmeticSync(
-    token: string,
-    onEvent: (event: CosmeticSyncPayload & { type: string; reason?: string }) => void
-  ): () => void {
-    this.disconnectCosmeticSync();
-    const es = new EventSource(`/api/v1/cosmetics/sync/stream?token=${encodeURIComponent(token)}`);
-    this.eventSource = es;
-    es.addEventListener('cosmetics_sync', (ev) => {
-      try {
-        const parsed = JSON.parse((ev as MessageEvent).data);
-        onEvent(parsed);
-      } catch {
-        // Ignore malformed frame
-      }
-    });
-    return () => {
-      this.disconnectCosmeticSync();
-    };
-  }
-
-  disconnectCosmeticSync() {
-    if (this.eventSource) {
-      this.eventSource.close();
-      this.eventSource = null;
-    }
   }
 }
 

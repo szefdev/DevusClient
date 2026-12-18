@@ -8,3 +8,4 @@ coverage/
 !.env.example
 desktop/electron/app-dist/
 release-artifacts/
+.data/

@@ -1,40 +1,36 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
-  Eye,
-  EyeOff,
+  ArrowLeft,
+  Gamepad2,
   GitBranch,
   History,
+  KeyRound,
   Lock,
-  Plus,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
   Trash2,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { useDevusEcosystem } from '../context/DevusEcosystemContext';
-import { devusApi } from '../services/devusApi';
+import { devusApi, type AdminAuthStatusResponse } from '../services/devusApi';
 import type {
   AdminRole,
-  CosmeticCategory,
-  CosmeticItem,
-  CosmeticRarity,
   DevusAccount,
   MinecraftVersionRecord,
   ReleaseRecord,
   UpdateChannel,
 } from '../shared/types';
+import { DEVUS_NICK_BADGE_SRC, DevusNickBadge } from './DevusNickBadge';
 import { MinecraftHeadAvatar } from './MinecraftHeadAvatar';
 
-type AdminTab = 'dashboard' | 'cosmetics' | 'users' | 'releases' | 'audit';
+type AdminTab = 'dashboard' | 'users' | 'releases' | 'audit';
 
-const ROLES: AdminRole[] = ['Owner', 'Administrator', 'Developer', 'Cosmetics Manager', 'Moderator', 'Player'];
-const RARITIES: CosmeticRarity[] = ['Common', 'Uncommon', 'Rare', 'Epic', 'Legendary', 'Mythic', 'Exclusive'];
+const ROLES: AdminRole[] = ['Owner', 'Administrator', 'Developer', 'Moderator', 'Player'];
 
 export const DevusAdminView: React.FC = () => {
   const {
@@ -42,29 +38,40 @@ export const DevusAdminView: React.FC = () => {
     t,
     activeAccount,
     compatibility,
-    cosmetics,
     setActiveApp,
-    saveCosmeticItem,
-    deleteCosmeticItem,
-    loginWithMicrosoft,
     refreshAll,
   } = useDevusEcosystem();
 
   const [adminTab, setAdminTab] = useState<AdminTab>('dashboard');
   const [loadingAdmin, setLoadingAdmin] = useState(true);
-  const [accessError, setAccessError] = useState<string | null>(null);
+  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [authStatus, setAuthStatus] = useState<AdminAuthStatusResponse>({
+    passwordConfigured: false,
+    envPasscodeActive: false,
+    unlocked: false,
+  });
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+
+  // First-run setup & login password inputs
+  const [setupPassword, setSetupPassword] = useState('');
+  const [setupPasswordConfirm, setSetupPasswordConfirm] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+
+  // Change password inline panel
+  const [showChangePassword, setShowChangePassword] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [nextPassword, setNextPassword] = useState('');
+  const [nextPasswordConfirm, setNextPasswordConfirm] = useState('');
 
   const [stats, setStats] = useState<{
     totalUsers: number;
     activeUsers: number;
+    onlineDevusPlayers: number;
     totalDownloads: number;
-    publishedCosmetics: number;
-    totalCosmetics: number;
     totalReleases: number;
-    sseListeners: number;
   } | null>(null);
   const [accounts, setAccounts] = useState<DevusAccount[]>([]);
-  const [adminCosmetics, setAdminCosmetics] = useState<CosmeticItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<
     Array<{
       id: string;
@@ -80,27 +87,17 @@ export const DevusAdminView: React.FC = () => {
   const [versions, setVersions] = useState<MinecraftVersionRecord[]>([]);
 
   const [userSearch, setUserSearch] = useState('');
-  const [cosmeticSearch, setCosmeticSearch] = useState('');
-  const [grantCosmeticSelection, setGrantCosmeticSelection] = useState<Record<string, string>>({});
 
   // Quick Create Account form
   const [newUserNick, setNewUserNick] = useState('');
   const [newUserRole, setNewUserRole] = useState<AdminRole>('Player');
   const [newUserSkin, setNewUserSkin] = useState<DevusAccount['skinPreset']>('amethyst');
 
-  // Quick Create Cosmetic form
-  const [quickCosName, setQuickCosName] = useState('');
-  const [quickCosCat, setQuickCosCat] = useState<CosmeticCategory>('capes');
-  const [quickCosRarity, setQuickCosRarity] = useState<CosmeticRarity>('Epic');
-  const [quickCosPrimary, setQuickCosPrimary] = useState('#140a24');
-  const [quickCosSecondary, setQuickCosSecondary] = useState('#8b5cf6');
-  const [quickCosPublished, setQuickCosPublished] = useState(true);
-
   // New GitHub Release form
   const [relComponent, setRelComponent] = useState<ReleaseRecord['component']>('Client');
   const [relVersion, setRelVersion] = useState('1.0.1');
   const [relChannel, setRelChannel] = useState<UpdateChannel>('Stable');
-  const [relChangelog, setRelChangelog] = useState('Optymalizacje wydajności Fabric i poprawki synchronizacji kosmetyków.');
+  const [relChangelog, setRelChangelog] = useState('Optymalizacje wydajności Fabric i plakietka Devus koło nicku.');
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [actionTone, setActionTone] = useState<'ok' | 'err'>('ok');
 
@@ -112,51 +109,269 @@ export const DevusAdminView: React.FC = () => {
   const loadAdminOverview = useCallback(async () => {
     try {
       setLoadingAdmin(true);
-      setAccessError(null);
       const data = await devusApi.fetchAdminOverview();
       setStats(data.stats);
       setAccounts(data.accounts);
-      setAdminCosmetics(data.cosmetics || []);
       setAuditLogs(data.auditLogs);
       setReleases(data.releases);
       setVersions(data.versions);
     } catch (err) {
-      setAccessError(err instanceof Error ? err.message : 'Admin access denied');
+      const msg = err instanceof Error ? err.message : 'Admin access denied';
+      if (!devusApi.getAdminToken()) {
+        setAuthStatus((prev) => ({ ...prev, unlocked: false }));
+        setAuthError(msg);
+      } else {
+        notifyAdmin(msg, 'err');
+      }
     } finally {
       setLoadingAdmin(false);
     }
   }, []);
 
+  const refreshAdminAuth = useCallback(async () => {
+    try {
+      setCheckingAuth(true);
+      setAuthError(null);
+      const status = await devusApi.getAdminAuthStatus();
+      setAuthStatus(status);
+      if (status.unlocked) {
+        await loadAdminOverview();
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Failed to verify admin status');
+    } finally {
+      setCheckingAuth(false);
+    }
+  }, [loadAdminOverview]);
+
   useEffect(() => {
-    loadAdminOverview();
-  }, [activeAccount?.id, activeAccount?.role, loadAdminOverview]);
+    refreshAdminAuth();
+  }, [refreshAdminAuth]);
 
-  const effectiveCosmetics = adminCosmetics.length > 0 ? adminCosmetics : cosmetics;
+  const handleLockAdmin = () => {
+    devusApi.clearAdminToken();
+    setAuthStatus((prev) => ({ ...prev, unlocked: false }));
+    setLoginPassword('');
+    setShowChangePassword(false);
+    setActionMsg(null);
+    setAuthError(null);
+  };
 
-  if (accessError) {
+  if (checkingAuth) {
     return (
       <div className="flex-1 flex items-center justify-center bg-[#07070b] p-6">
-        <div className="max-w-md w-full rounded-xl border border-rose-500/40 bg-[#0e0e16] p-6 space-y-4 text-center">
-          <img
-            src="/assets/aistudio/Neonowy_fioletowy_emblemat_3D_D__1__db71ef5e.png"
-            alt="Devus Admin"
-            className="w-12 h-12 object-contain mx-auto drop-shadow-[0_0_16px_rgba(168,85,247,0.55)]"
-          />
-          <Lock className="w-6 h-6 text-rose-400 mx-auto" />
-          <h2 className="text-lg font-bold text-white">
-            {lang === 'pl' ? 'Wymagane uprawnienia Devus Admin' : 'Devus Admin Authorization Required'}
-          </h2>
-          <p className="text-sm text-zinc-400">{accessError}</p>
-          <p className="text-xs font-mono text-zinc-500">
-            Active account: {activeAccount?.minecraftNick || 'None'} ({activeAccount?.role || 'Guest'})
-          </p>
-          <button
-            onClick={() => loginWithMicrosoft({ accountId: 'acc-devus-owner' })}
-            className="w-full py-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-sm font-semibold"
-          >
-            {lang === 'pl' ? 'Zaloguj jako Admin (PolskiSzefDev)' : 'Switch to Admin (PolskiSzefDev)'}
-          </button>
+        <div className="text-sm font-mono text-zinc-400">
+          {lang === 'pl' ? 'Sprawdzanie dostępu Devus Admin...' : 'Checking Devus Admin security...'}
         </div>
+      </div>
+    );
+  }
+
+  if (!authStatus.passwordConfigured) {
+    return (
+      <div className="flex-1 flex items-center justify-center bg-[#07070b] p-6 overflow-y-auto">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setAuthError(null);
+            if (setupPassword.trim().length < 4) {
+              setAuthError(
+                lang === 'pl'
+                  ? 'Hasło musi mieć minimum 4 znaki.'
+                  : 'Password must be at least 4 characters.'
+              );
+              return;
+            }
+            if (setupPassword !== setupPasswordConfirm) {
+              setAuthError(
+                lang === 'pl' ? 'Hasła nie są identyczne.' : 'Passwords do not match.'
+              );
+              return;
+            }
+            try {
+              setAuthSubmitting(true);
+              const res = await devusApi.setupAdminPassword(setupPassword);
+              setAuthStatus(res.status);
+              setSetupPassword('');
+              setSetupPasswordConfirm('');
+              await loadAdminOverview();
+            } catch (err) {
+              setAuthError(err instanceof Error ? err.message : 'Setup failed');
+            } finally {
+              setAuthSubmitting(false);
+            }
+          }}
+          className="max-w-md w-full rounded-xl border border-violet-500/40 bg-[#0e0e16] p-6 space-y-4"
+        >
+          <div className="text-center space-y-2">
+            <img
+              src="/assets/aistudio/Neonowy_fioletowy_emblemat_3D_D__1__db71ef5e.png"
+              alt="Devus Admin"
+              className="w-12 h-12 object-contain mx-auto drop-shadow-[0_0_16px_rgba(168,85,247,0.55)]"
+            />
+            <div className="inline-flex items-center gap-1.5 text-xs font-mono text-violet-300">
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>F2 + W · DEVUS ADMIN</span>
+            </div>
+            <h2 className="text-lg font-bold text-white">
+              {lang === 'pl' ? 'Ustaw hasło do Devus Admin' : 'Set Devus Admin Password'}
+            </h2>
+            <p className="text-xs text-zinc-400">
+              {lang === 'pl'
+                ? 'Dostęp działa niezależnie od nicku i roli konta. Ustaw własne hasło administratora na start.'
+                : 'Access works independently of Minecraft nickname or account role. Set your admin password.'}
+            </p>
+          </div>
+
+          {authError && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">
+              {authError}
+            </div>
+          )}
+
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">
+                {lang === 'pl' ? 'Nowe hasło administratora' : 'New admin password'}
+              </label>
+              <input
+                type="password"
+                autoFocus
+                value={setupPassword}
+                onChange={(e) => setSetupPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">
+                {lang === 'pl' ? 'Powtórz hasło' : 'Confirm password'}
+              </label>
+              <input
+                type="password"
+                value={setupPasswordConfirm}
+                onChange={(e) => setSetupPasswordConfirm(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={authSubmitting}
+            className="w-full py-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-sm font-semibold"
+          >
+            {authSubmitting
+              ? lang === 'pl'
+                ? 'Zapisywanie...'
+                : 'Saving...'
+              : lang === 'pl'
+              ? 'Zapisz hasło i otwórz Devus Admin'
+              : 'Save Password & Enter Devus Admin'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveApp('launcher')}
+            className="w-full py-2 rounded-lg border border-zinc-800 hover:border-zinc-700 text-xs text-zinc-400 hover:text-zinc-200 flex items-center justify-center gap-1.5"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>{lang === 'pl' ? 'Wróć do Launchera (F2 + W)' : 'Back to Launcher (F2 + W)'}</span>
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  if (!authStatus.unlocked) {
+    return (
+      <div className="flex-1 flex items-center justify-center bg-[#07070b] p-6 overflow-y-auto">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setAuthError(null);
+            if (!loginPassword) {
+              setAuthError(lang === 'pl' ? 'Wpisz hasło administratora.' : 'Enter admin password.');
+              return;
+            }
+            try {
+              setAuthSubmitting(true);
+              const res = await devusApi.loginAdminPassword(loginPassword);
+              setAuthStatus(res.status);
+              setLoginPassword('');
+              await loadAdminOverview();
+            } catch (err) {
+              setAuthError(err instanceof Error ? err.message : 'Invalid password');
+            } finally {
+              setAuthSubmitting(false);
+            }
+          }}
+          className="max-w-md w-full rounded-xl border border-zinc-800 bg-[#0e0e16] p-6 space-y-4"
+        >
+          <div className="text-center space-y-2">
+            <img
+              src="/assets/aistudio/Neonowy_fioletowy_emblemat_3D_D__1__db71ef5e.png"
+              alt="Devus Admin"
+              className="w-12 h-12 object-contain mx-auto drop-shadow-[0_0_16px_rgba(168,85,247,0.55)]"
+            />
+            <div className="inline-flex items-center gap-1.5 text-xs font-mono text-violet-300">
+              <Lock className="w-3.5 h-3.5" />
+              <span>F2 + W · DEVUS ADMIN</span>
+            </div>
+            <h2 className="text-lg font-bold text-white">
+              {lang === 'pl' ? 'Odblokuj Devus Admin' : 'Unlock Devus Admin'}
+            </h2>
+            <p className="text-xs text-zinc-400">
+              {lang === 'pl'
+                ? 'Podaj swoje hasło administratora, aby uzyskać dostęp niezależnie od zalogowanego nicku.'
+                : 'Enter your administrator password to unlock access regardless of your active nickname.'}
+            </p>
+          </div>
+
+          {authError && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">
+              {authError}
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs text-zinc-400 mb-1">
+              {lang === 'pl' ? 'Hasło administratora' : 'Admin password'}
+            </label>
+            <input
+              type="password"
+              autoFocus
+              value={loginPassword}
+              onChange={(e) => setLoginPassword(e.target.value)}
+              placeholder="••••••••"
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={authSubmitting}
+            className="w-full py-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-sm font-semibold"
+          >
+            {authSubmitting
+              ? lang === 'pl'
+                ? 'Logowanie...'
+                : 'Unlocking...'
+              : lang === 'pl'
+              ? 'Odblokuj panel'
+              : 'Unlock Admin Panel'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveApp('launcher')}
+            className="w-full py-2 rounded-lg border border-zinc-800 hover:border-zinc-700 text-xs text-zinc-400 hover:text-zinc-200 flex items-center justify-center gap-1.5"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>{lang === 'pl' ? 'Wróć do Launchera (F2 + W)' : 'Back to Launcher (F2 + W)'}</span>
+          </button>
+        </form>
       </div>
     );
   }
@@ -169,16 +384,6 @@ export const DevusAdminView: React.FC = () => {
       a.gamertag.toLowerCase().includes(q) ||
       a.minecraftUuid.toLowerCase().includes(q) ||
       a.role.toLowerCase().includes(q)
-    );
-  });
-
-  const filteredCosmetics = effectiveCosmetics.filter((c) => {
-    const q = cosmeticSearch.trim().toLowerCase();
-    return (
-      !q ||
-      c.name.toLowerCase().includes(q) ||
-      c.category.toLowerCase().includes(q) ||
-      c.rarity.toLowerCase().includes(q)
     );
   });
 
@@ -196,34 +401,152 @@ export const DevusAdminView: React.FC = () => {
               <h1 className="text-2xl font-bold">Devus Admin</h1>
               <p className="text-sm text-zinc-400">
                 {lang === 'pl'
-                  ? 'Centralne zarządzanie ekosystemem: kosmetyki, konta RBAC, wydania GitHub i dziennik audytu.'
-                  : 'Central ecosystem command: cosmetics catalog, RBAC accounts, GitHub releases, and audit logs.'}
+                  ? 'Centralne zarządzanie ekosystemem: konta RBAC, obecność w Devus Client, wydania GitHub i dziennik audytu.'
+                  : 'Central ecosystem command: RBAC accounts, Devus Client presence, GitHub releases, and audit logs.'}
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-zinc-900 border border-zinc-800">
-            {(
-              [
-                ['dashboard', t('adminDashboard'), <Activity className="w-3.5 h-3.5" />],
-                ['cosmetics', lang === 'pl' ? 'Kosmetyki' : 'Cosmetics', <Sparkles className="w-3.5 h-3.5" />],
-                ['users', t('adminUsers'), <Users className="w-3.5 h-3.5" />],
-                ['releases', t('adminUpdates'), <GitBranch className="w-3.5 h-3.5" />],
-                ['audit', t('adminAudit'), <History className="w-3.5 h-3.5" />],
-              ] as const
-            ).map(([id, label, icon]) => (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-zinc-900 border border-zinc-800">
+              {(
+                [
+                  ['dashboard', t('adminDashboard'), <Activity className="w-3.5 h-3.5" />],
+                  ['users', t('adminUsers'), <Users className="w-3.5 h-3.5" />],
+                  ['releases', t('adminUpdates'), <GitBranch className="w-3.5 h-3.5" />],
+                  ['audit', t('adminAudit'), <History className="w-3.5 h-3.5" />],
+                ] as const
+              ).map(([id, label, icon]) => (
+                <button
+                  key={id}
+                  onClick={() => setAdminTab(id)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap ${
+                    adminTab === id ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {icon}
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+
+            {!authStatus.envPasscodeActive && (
               <button
-                key={id}
-                onClick={() => setAdminTab(id)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap ${
-                  adminTab === id ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:text-white'
-                }`}
+                type="button"
+                onClick={() => setShowChangePassword((v) => !v)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 hover:border-violet-500 text-xs font-medium text-zinc-200"
               >
-                {icon}
-                <span>{label}</span>
+                <KeyRound className="w-3.5 h-3.5 text-violet-400" />
+                <span>{lang === 'pl' ? 'Zmień hasło' : 'Change Password'}</span>
               </button>
-            ))}
+            )}
+
+            <button
+              type="button"
+              onClick={handleLockAdmin}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 hover:border-rose-500/60 text-xs font-medium text-zinc-300"
+            >
+              <Lock className="w-3.5 h-3.5 text-rose-400" />
+              <span>{lang === 'pl' ? 'Zablokuj' : 'Lock'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveApp('launcher')}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 hover:border-zinc-700 text-xs font-medium text-zinc-300"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>{lang === 'pl' ? 'Wróć (F2+W)' : 'Back (F2+W)'}</span>
+            </button>
           </div>
         </div>
+
+        {showChangePassword && !authStatus.envPasscodeActive && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (nextPassword.trim().length < 4) {
+                notifyAdmin(
+                  lang === 'pl'
+                    ? 'Nowe hasło musi mieć co najmniej 4 znaki.'
+                    : 'New password must be at least 4 characters.',
+                  'err'
+                );
+                return;
+              }
+              if (nextPassword !== nextPasswordConfirm) {
+                notifyAdmin(
+                  lang === 'pl' ? 'Nowe hasła nie są identyczne.' : 'New passwords do not match.',
+                  'err'
+                );
+                return;
+              }
+              try {
+                await devusApi.changeAdminPassword(currentPassword, nextPassword);
+                setCurrentPassword('');
+                setNextPassword('');
+                setNextPasswordConfirm('');
+                setShowChangePassword(false);
+                await loadAdminOverview();
+                notifyAdmin(lang === 'pl' ? 'Hasło Devus Admin zostało zmienione.' : 'Devus Admin password updated.');
+              } catch (err) {
+                notifyAdmin(err instanceof Error ? err.message : 'Failed to change password', 'err');
+              }
+            }}
+            className="rounded-xl border border-violet-500/40 bg-[#0e0e16] p-4 grid grid-cols-1 md:grid-cols-4 gap-3 items-end"
+          >
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">
+                {lang === 'pl' ? 'Obecne hasło' : 'Current password'}
+              </label>
+              <input
+                type="password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">
+                {lang === 'pl' ? 'Nowe hasło' : 'New password'}
+              </label>
+              <input
+                type="password"
+                value={nextPassword}
+                onChange={(e) => setNextPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">
+                {lang === 'pl' ? 'Powtórz nowe hasło' : 'Confirm new password'}
+              </label>
+              <input
+                type="password"
+                value={nextPasswordConfirm}
+                onChange={(e) => setNextPasswordConfirm(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                className="flex-1 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold"
+              >
+                {lang === 'pl' ? 'Zapisz hasło' : 'Save Password'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowChangePassword(false)}
+                className="px-3 py-2 rounded-lg border border-zinc-700 text-xs text-zinc-300"
+              >
+                {t('cancel')}
+              </button>
+            </div>
+          </form>
+        )}
 
         {actionMsg && (
           <div
@@ -255,6 +578,18 @@ export const DevusAdminView: React.FC = () => {
               </button>
               <button
                 type="button"
+                onClick={() => setAdminTab('users')}
+                className="text-left rounded-xl border border-zinc-800 hover:border-violet-500/50 bg-[#0e0e16] p-4 transition-colors"
+              >
+                <p className="text-xs text-zinc-400 flex items-center gap-1.5">
+                  <img src={DEVUS_NICK_BADGE_SRC} alt="" className="w-3.5 h-3.5 object-contain" />
+                  <span>{lang === 'pl' ? 'Aktywni w Devus Client' : 'Playing on Devus Client'}</span>
+                </p>
+                <p className="mt-1 text-2xl font-bold tabular-nums">{stats.onlineDevusPlayers}</p>
+                <p className="mt-1 text-xs font-mono text-violet-400">Devus Nick Badge Active</p>
+              </button>
+              <button
+                type="button"
                 onClick={() => setAdminTab('releases')}
                 className="text-left rounded-xl border border-zinc-800 hover:border-violet-500/50 bg-[#0e0e16] p-4 transition-colors"
               >
@@ -264,22 +599,11 @@ export const DevusAdminView: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => setAdminTab('cosmetics')}
-                className="text-left rounded-xl border border-zinc-800 hover:border-violet-500/50 bg-[#0e0e16] p-4 transition-colors"
-              >
-                <p className="text-xs text-zinc-400">{lang === 'pl' ? 'Opublikowane kosmetyki' : 'Published Cosmetics'}</p>
-                <p className="mt-1 text-2xl font-bold tabular-nums">
-                  {stats.publishedCosmetics} / {stats.totalCosmetics}
-                </p>
-                <p className="mt-1 text-xs font-mono text-violet-400">UUID Ledger Active</p>
-              </button>
-              <button
-                type="button"
                 onClick={() => setAdminTab('audit')}
                 className="text-left rounded-xl border border-zinc-800 hover:border-violet-500/50 bg-[#0e0e16] p-4 transition-colors"
               >
-                <p className="text-xs text-zinc-400">Sync Listeners (SSE)</p>
-                <p className="mt-1 text-2xl font-bold tabular-nums">{stats.sseListeners}</p>
+                <p className="text-xs text-zinc-400">{lang === 'pl' ? 'Dziennik audytu' : 'Audit Events'}</p>
+                <p className="mt-1 text-2xl font-bold tabular-nums">{auditLogs.length}</p>
                 <p className="mt-1 text-xs font-mono text-emerald-400">Devus API v1 · Nominal</p>
               </button>
             </div>
@@ -289,7 +613,7 @@ export const DevusAdminView: React.FC = () => {
                 <h2 className="text-base font-semibold">
                   {lang === 'pl' ? 'Macierz kompatybilności komponentów' : 'Ecosystem Component Compatibility'}
                 </h2>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs font-mono">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono">
                   <div className="rounded-lg border border-zinc-800 p-3">
                     <p className="text-zinc-500">Launcher</p>
                     <p className="mt-1 text-sm font-semibold text-white">{compatibility.launcher}</p>
@@ -306,234 +630,13 @@ export const DevusAdminView: React.FC = () => {
                     <p className="text-zinc-500">Admin</p>
                     <p className="mt-1 text-sm font-semibold text-white">{compatibility.admin}</p>
                   </div>
-                  <div className="rounded-lg border border-zinc-800 p-3">
-                    <p className="text-zinc-500">Cosmetics Studio</p>
-                    <p className="mt-1 text-sm font-semibold text-white">{compatibility.cosmeticsStudio}</p>
-                  </div>
                 </div>
               </div>
             )}
           </div>
         )}
 
-        {/* ================= COSMETICS MANAGEMENT ================= */}
-        {adminTab === 'cosmetics' && (
-          <div className="space-y-6">
-            {/* Quick Create Cosmetic */}
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!quickCosName.trim()) {
-                  notifyAdmin(lang === 'pl' ? 'Podaj nazwę nowego kosmetyku.' : 'Enter cosmetic name.', 'err');
-                  return;
-                }
-                try {
-                  const created = await saveCosmeticItem({
-                    name: quickCosName.trim(),
-                    category: quickCosCat,
-                    subType: 'Custom',
-                    rarity: quickCosRarity,
-                    primaryColor: quickCosPrimary,
-                    secondaryColor: quickCosSecondary,
-                    accentColor: '#e879f9',
-                    animated: true,
-                    animationStyle: 'pulse',
-                    published: quickCosPublished,
-                    limited: false,
-                    descriptionPl: `Kosmetyk ${quickCosName.trim()} utworzony w Devus Admin.`,
-                    descriptionEn: `Cosmetic ${quickCosName.trim()} created in Devus Admin.`,
-                  });
-                  setQuickCosName('');
-                  await loadAdminOverview();
-                  notifyAdmin(
-                    lang === 'pl'
-                      ? `Utworzono kosmetyk „${created.name}” (${created.published ? 'Opublikowany' : 'Szkic'}).`
-                      : `Created cosmetic "${created.name}".`
-                  );
-                } catch (err) {
-                  notifyAdmin(err instanceof Error ? err.message : 'Failed to create cosmetic', 'err');
-                }
-              }}
-              className="rounded-xl border border-zinc-800 bg-[#0e0e16] p-5 space-y-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-sm font-semibold flex items-center gap-2">
-                  <Plus className="w-4 h-4 text-violet-400" />
-                  <span>{lang === 'pl' ? 'Szybkie tworzenie kosmetyku' : 'Quick Create Cosmetic'}</span>
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => setActiveApp('studio')}
-                  className="text-xs font-semibold text-violet-400 hover:text-violet-300"
-                >
-                  {lang === 'pl' ? 'Otwórz pełny edytor 3D w Studio →' : 'Open full 3D Studio Editor →'}
-                </button>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
-                <div className="lg:col-span-2">
-                  <label className="block text-xs text-zinc-400 mb-1">Nazwa / Name</label>
-                  <input
-                    value={quickCosName}
-                    onChange={(e) => setQuickCosName(e.target.value)}
-                    placeholder="np. Nebula Wings"
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-zinc-400 mb-1">Category</label>
-                  <select
-                    value={quickCosCat}
-                    onChange={(e) => setQuickCosCat(e.target.value as CosmeticCategory)}
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-xs text-white"
-                  >
-                    <option value="capes">Capes</option>
-                    <option value="hats">Hats</option>
-                    <option value="wings">Wings</option>
-                    <option value="auras">Auras</option>
-                    <option value="particles">Particles</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs text-zinc-400 mb-1">Rarity</label>
-                  <select
-                    value={quickCosRarity}
-                    onChange={(e) => setQuickCosRarity(e.target.value as CosmeticRarity)}
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-xs text-white"
-                  >
-                    {RARITIES.map((r) => (
-                      <option key={r} value={r}>
-                        {r}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="color"
-                    value={quickCosPrimary}
-                    onChange={(e) => setQuickCosPrimary(e.target.value)}
-                    title="Primary color"
-                    className="h-9 w-12 rounded border border-zinc-700 bg-zinc-900 cursor-pointer"
-                  />
-                  <input
-                    type="color"
-                    value={quickCosSecondary}
-                    onChange={(e) => setQuickCosSecondary(e.target.value)}
-                    title="Secondary color"
-                    className="h-9 w-12 rounded border border-zinc-700 bg-zinc-900 cursor-pointer"
-                  />
-                  <label className="flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={quickCosPublished}
-                      onChange={(e) => setQuickCosPublished(e.target.checked)}
-                      className="accent-violet-600"
-                    />
-                    <span>Public</span>
-                  </label>
-                </div>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold"
-                >
-                  {lang === 'pl' ? 'Dodaj kosmetyk' : 'Create Cosmetic'}
-                </button>
-              </div>
-            </form>
-
-            {/* Cosmetics Search & List */}
-            <div className="space-y-3">
-              <input
-                value={cosmeticSearch}
-                onChange={(e) => setCosmeticSearch(e.target.value)}
-                placeholder={lang === 'pl' ? 'Szukaj kosmetyku po nazwie, kategorii lub rzadkości...' : 'Filter cosmetics...'}
-                className="w-full max-w-md rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-sm text-white"
-              />
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {filteredCosmetics.map((cos) => {
-                  const ownerCount = accounts.filter((a) => a.ownedCosmeticIds.includes(cos.id)).length;
-                  return (
-                    <div
-                      key={cos.id}
-                      className="rounded-xl border border-zinc-800 bg-[#0e0e16] p-4 flex items-center justify-between gap-4"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div
-                          className="w-10 h-10 rounded-lg border border-white/15 shrink-0"
-                          style={{
-                            background: `linear-gradient(135deg, ${cos.primaryColor}, ${cos.secondaryColor}, ${cos.accentColor})`,
-                          }}
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <p className="font-semibold text-sm text-white truncate">{cos.name}</p>
-                            <span
-                              className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
-                                cos.published
-                                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                              }`}
-                            >
-                              {cos.published ? 'PUBLISHED' : 'DRAFT'}
-                            </span>
-                          </div>
-                          <p className="text-xs font-mono text-zinc-400 truncate">
-                            {cos.category} · {cos.rarity} · {ownerCount} {lang === 'pl' ? 'kont' : 'owners'}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await saveCosmeticItem({ ...cos, published: !cos.published });
-                              await loadAdminOverview();
-                              notifyAdmin(
-                                !cos.published
-                                  ? `Opublikowano „${cos.name}”.`
-                                  : `Ukryto „${cos.name}” jako szkic.`
-                              );
-                            } catch (err) {
-                              notifyAdmin(err instanceof Error ? err.message : 'Update failed', 'err');
-                            }
-                          }}
-                          title={cos.published ? (lang === 'pl' ? 'Ukryj' : 'Unpublish') : lang === 'pl' ? 'Opublikuj' : 'Publish'}
-                          className="px-2.5 py-1.5 rounded-lg border border-zinc-700 hover:border-violet-500 text-xs text-zinc-200 flex items-center gap-1"
-                        >
-                          {cos.published ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                          <span>{cos.published ? (lang === 'pl' ? 'Ukryj' : 'Hide') : lang === 'pl' ? 'Opublikuj' : 'Publish'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await deleteCosmeticItem(cos.id);
-                              await loadAdminOverview();
-                              notifyAdmin(
-                                lang === 'pl' ? `Usunięto kosmetyk „${cos.name}”.` : `Deleted cosmetic "${cos.name}".`
-                              );
-                            } catch (err) {
-                              notifyAdmin(err instanceof Error ? err.message : 'Delete failed', 'err');
-                            }
-                          }}
-                          title={lang === 'pl' ? 'Usuń kosmetyk' : 'Delete cosmetic'}
-                          className="p-2 rounded-lg border border-rose-500/30 bg-rose-950/25 hover:bg-rose-900/40 text-rose-300"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* ================= USERS & UUID COSMETIC GRANTS ================= */}
+        {/* ================= USERS & DEVUS PRESENCE ================= */}
         {adminTab === 'users' && (
           <div className="space-y-4">
             {/* Create Account Form */}
@@ -619,15 +722,11 @@ export const DevusAdminView: React.FC = () => {
 
             <div className="space-y-3">
               {filteredAccounts.map((acc) => {
-                const rawSelected = grantCosmeticSelection[acc.id];
-                const selectedCos =
-                  rawSelected && effectiveCosmetics.some((c) => c.id === rawSelected)
-                    ? rawSelected
-                    : effectiveCosmetics[0]?.id || '';
                 const isSelf = activeAccount?.id === acc.id;
+                const isPlaying = Boolean(acc.playingOnDevusClient);
 
                 return (
-                  <div key={acc.id} className="rounded-xl border border-zinc-800 bg-[#0e0e16] p-4 space-y-3">
+                  <div key={acc.id} className="rounded-xl border border-zinc-800 bg-[#0e0e16] p-4">
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                       <div className="flex items-center gap-3.5">
                         <MinecraftHeadAvatar
@@ -638,7 +737,12 @@ export const DevusAdminView: React.FC = () => {
                         />
                         <div>
                           <div className="flex items-center gap-2">
-                            <span className="font-semibold text-base">{acc.minecraftNick}</span>
+                            <DevusNickBadge
+                              nick={acc.minecraftNick}
+                              playingOnDevusClient={isPlaying}
+                              size="sm"
+                              nickClassName="font-semibold text-base"
+                            />
                             {acc.blocked ? (
                               <span className="text-xs font-mono text-rose-400 flex items-center gap-1">
                                 <ShieldAlert className="w-3.5 h-3.5" />
@@ -657,12 +761,24 @@ export const DevusAdminView: React.FC = () => {
                             )}
                           </div>
                           <p className="text-xs font-mono text-zinc-400">
-                            MS: {acc.gamertag} · UUID: {acc.minecraftUuid} · Bound Cosmetics: {acc.ownedCosmeticIds.length}
+                            MS: {acc.gamertag} · UUID: {acc.minecraftUuid} ·{' '}
+                            {isPlaying
+                              ? `Devus Client (${acc.activeMcVersion || '1.21.4'})`
+                              : lang === 'pl'
+                              ? 'Offline w grze'
+                              : 'Not in-game'}
                           </p>
                         </div>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border bg-emerald-500/15 border-emerald-500/40 text-emerald-300">
+                          <Gamepad2 className="w-3.5 h-3.5" />
+                          <span>
+                            {lang === 'pl' ? 'Plakietka Devus: Zawsze założona' : 'Devus Badge: Always Equipped'}
+                          </span>
+                        </span>
+
                         <select
                           value={acc.role}
                           disabled={acc.role === 'Owner'}
@@ -683,54 +799,6 @@ export const DevusAdminView: React.FC = () => {
                             </option>
                           ))}
                         </select>
-
-                        <select
-                          value={selectedCos}
-                          onChange={(e) =>
-                            setGrantCosmeticSelection((prev) => ({ ...prev, [acc.id]: e.target.value }))
-                          }
-                          className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-white max-w-[180px]"
-                        >
-                          {effectiveCosmetics.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </select>
-
-                        <button
-                          type="button"
-                          disabled={!selectedCos}
-                          onClick={async () => {
-                            try {
-                              await devusApi.adminGrantOrRevokeCosmetic(acc.id, selectedCos, 'grant');
-                              await Promise.all([loadAdminOverview(), refreshAll()]);
-                              notifyAdmin(`Przypisano kosmetyk do UUID ${acc.minecraftNick}.`);
-                            } catch (err) {
-                              notifyAdmin(err instanceof Error ? err.message : 'Grant failed', 'err');
-                            }
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-semibold"
-                        >
-                          Grant UUID
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={!selectedCos}
-                          onClick={async () => {
-                            try {
-                              await devusApi.adminGrantOrRevokeCosmetic(acc.id, selectedCos, 'revoke');
-                              await Promise.all([loadAdminOverview(), refreshAll()]);
-                              notifyAdmin(`Odebrano kosmetyk z UUID ${acc.minecraftNick}.`);
-                            } catch (err) {
-                              notifyAdmin(err instanceof Error ? err.message : 'Revoke failed', 'err');
-                            }
-                          }}
-                          className="px-3 py-1.5 rounded-lg border border-zinc-700 hover:border-rose-500 disabled:opacity-40 text-xs text-zinc-300"
-                        >
-                          Revoke
-                        </button>
 
                         {acc.role !== 'Owner' && (
                           <>
@@ -779,40 +847,6 @@ export const DevusAdminView: React.FC = () => {
                         )}
                       </div>
                     </div>
-
-                    {/* Owned Cosmetics Chips with instant × Revoke */}
-                    {acc.ownedCosmeticIds.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-zinc-800/80">
-                        <span className="text-[11px] font-mono text-zinc-500 mr-1">Owned:</span>
-                        {acc.ownedCosmeticIds.map((cid) => {
-                          const item = effectiveCosmetics.find((c) => c.id === cid);
-                          return (
-                            <span
-                              key={cid}
-                              className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700/80 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-200"
-                            >
-                              <span>{item ? item.name : cid}</span>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    await devusApi.adminGrantOrRevokeCosmetic(acc.id, cid, 'revoke');
-                                    await Promise.all([loadAdminOverview(), refreshAll()]);
-                                    notifyAdmin(`Odebrano „${item?.name || cid}” z konta ${acc.minecraftNick}.`);
-                                  } catch (err) {
-                                    notifyAdmin(err instanceof Error ? err.message : 'Revoke failed', 'err');
-                                  }
-                                }}
-                                title={lang === 'pl' ? 'Odbierz' : 'Revoke'}
-                                className="text-zinc-500 hover:text-rose-400"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
-                            </span>
-                          );
-                        })}
-                      </div>
-                    )}
                   </div>
                 );
               })}
@@ -851,7 +885,6 @@ export const DevusAdminView: React.FC = () => {
                 >
                   <option value="Client">Devus Client</option>
                   <option value="Launcher">Devus Launcher</option>
-                  <option value="CosmeticsStudio">Cosmetics Studio</option>
                   <option value="Admin">Devus Admin</option>
                   <option value="Backend">Devus Backend</option>
                 </select>

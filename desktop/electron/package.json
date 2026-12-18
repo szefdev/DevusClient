@@ -24,7 +24,8 @@
       "main.cjs",
       "preload.cjs",
       "package.json",
-      "icon.png"
+      "icon.png",
+      "devus-badge.png"
     ],
     "extraResources": [
       {

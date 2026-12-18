@@ -1,9 +1,8 @@
-import React, { useState } from 'react';
-import { Bell, X } from 'lucide-react';
+import React from 'react';
 import { DevusAdminView } from './components/DevusAdminView';
 import { DevusClientView } from './components/DevusClientView';
-import { DevusCosmeticsStudioView } from './components/DevusCosmeticsStudioView';
 import { DevusLauncherView } from './components/DevusLauncherView';
+import { DevusNickBadge } from './components/DevusNickBadge';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { DevusEcosystemProvider, useDevusEcosystem } from './context/DevusEcosystemContext';
 import type { EcosystemApp } from './shared/types';
@@ -16,8 +15,6 @@ function DevusShell() {
     setActiveApp,
     t,
     lang,
-    notifications,
-    markNotificationsRead,
     activeAccount,
     standaloneLauncherMode,
   } = useDevusEcosystem();
@@ -28,23 +25,54 @@ function DevusShell() {
     }
   }, [standaloneLauncherMode, activeApp]);
 
-  const [notifOpen, setNotifOpen] = useState(false);
-  const unreadCount = notifications.filter((n) => !n.read).length;
-
-  const canAccessStudio = Boolean(
-    activeAccount && ['Owner', 'Administrator', 'Developer', 'Cosmetics Manager'].includes(activeAccount.role)
-  );
-  const canAccessAdmin = Boolean(
-    activeAccount && ['Owner', 'Administrator', 'Developer'].includes(activeAccount.role)
-  );
-
+  const activeAppRef = React.useRef<EcosystemApp>(activeApp);
   React.useEffect(() => {
-    if (activeApp === 'studio' && !canAccessStudio) {
-      setActiveApp('launcher');
-    } else if (activeApp === 'admin' && !canAccessAdmin) {
-      setActiveApp('launcher');
-    }
-  }, [activeApp, canAccessStudio, canAccessAdmin, setActiveApp]);
+    activeAppRef.current = activeApp;
+  }, [activeApp]);
+
+  // Global shortcut: F2 + W opens/toggles Devus Admin without any navbar tab
+  React.useEffect(() => {
+    const heldKeys = new Set<string>();
+
+    const normalizeKey = (e: KeyboardEvent): 'f2' | 'w' | null => {
+      if (e.code === 'F2' || e.key === 'F2') return 'f2';
+      if (e.code === 'KeyW' || e.key.toLowerCase() === 'w') return 'w';
+      return null;
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const k = normalizeKey(e);
+      if (!k) return;
+      const wasBothHeld = heldKeys.has('f2') && heldKeys.has('w');
+      heldKeys.add(k);
+      if (heldKeys.has('f2') && heldKeys.has('w')) {
+        e.preventDefault();
+        if (!e.repeat && !wasBothHeld) {
+          setActiveApp(activeAppRef.current === 'admin' ? 'launcher' : 'admin');
+        }
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      const k = normalizeKey(e);
+      if (k) {
+        heldKeys.delete(k);
+      }
+    };
+
+    const handleBlur = () => {
+      heldKeys.clear();
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
+    };
+  }, [setActiveApp]);
 
   if (loading) {
     return (
@@ -56,7 +84,7 @@ function DevusShell() {
           className="w-16 h-16 object-contain drop-shadow-[0_0_24px_rgba(168,85,247,0.55)]"
         />
         <p className="text-sm font-mono text-zinc-400">
-          Initializing Devus API & Microsoft Cosmetics Sync...
+          Initializing Devus Launcher & Client API...
         </p>
       </div>
     );
@@ -76,8 +104,6 @@ function DevusShell() {
   const navApps: Array<{ id: EcosystemApp; label: string }> = [
     { id: 'launcher', label: t('ecosystemLauncher') },
     { id: 'client', label: t('ecosystemClient') },
-    ...(canAccessStudio ? [{ id: 'studio' as EcosystemApp, label: t('ecosystemStudio') }] : []),
-    ...(canAccessAdmin ? [{ id: 'admin' as EcosystemApp, label: t('ecosystemAdmin') }] : []),
   ];
 
   return (
@@ -101,7 +127,7 @@ function DevusShell() {
           <span>DEVUS</span>
         </a>
 
-        {/* Zone 2: Clean Single-Line Ecosystem Navigation Links (Admin & Studio restricted to admins) */}
+        {/* Zone 2: Clean Single-Line Ecosystem Navigation Links */}
         <nav className="flex items-center gap-6 overflow-x-auto">
           {navApps.map((app) => {
             const active = activeApp === app.id;
@@ -121,58 +147,26 @@ function DevusShell() {
           })}
         </nav>
 
-        {/* Zone 3: 1 Primary Action (Notifications Drawer Trigger) */}
-        <div className="relative shrink-0">
-          <button
-            onClick={() => setNotifOpen((o) => !o)}
-            className="flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:border-violet-500/50 text-xs font-medium text-zinc-800 dark:text-zinc-200 whitespace-nowrap shrink-0"
-          >
-            <Bell className="w-3.5 h-3.5 text-violet-400" />
-            <span>
-              {activeApp === 'launcher' ? t('notifications') : activeAccount ? activeAccount.minecraftNick : t('notifications')}
-              {unreadCount > 0 ? ` (${unreadCount})` : ''}
-            </span>
-          </button>
-
-          {notifOpen && (
-            <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-xl border border-zinc-800 bg-[#0e0e16] shadow-2xl z-50 p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold">{t('notifications')}</h3>
-                <div className="flex items-center gap-3">
-                  <button
-                    onClick={() => markNotificationsRead()}
-                    className="text-xs text-violet-400 hover:text-violet-300"
-                  >
-                    {t('clearAll')}
-                  </button>
-                  <button onClick={() => setNotifOpen(false)} className="text-zinc-400 hover:text-white">
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-              <div className="max-h-72 overflow-y-auto space-y-2">
-                {notifications.map((n) => (
-                  <div
-                    key={n.id}
-                    className={`rounded-lg border p-3 text-xs ${
-                      n.read ? 'border-zinc-800/70 bg-zinc-900/40' : 'border-violet-500/40 bg-violet-950/20'
-                    }`}
-                  >
-                    <p className="font-semibold text-zinc-100">{lang === 'pl' ? n.titlePl : n.titleEn}</p>
-                    <p className="mt-1 text-zinc-400">{lang === 'pl' ? n.messagePl : n.messageEn}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+        {/* Zone 3: 1 Primary Status Pill (Active Nick + Permanent Devus Badge) */}
+        <div className="shrink-0">
+          <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-800 dark:text-zinc-200 whitespace-nowrap shrink-0">
+            {activeAccount ? (
+              <DevusNickBadge
+                nick={activeAccount.minecraftNick}
+                playingOnDevusClient={true}
+                size="xs"
+              />
+            ) : (
+              <span>Devus Client</span>
+            )}
+          </div>
         </div>
       </header>
 
       {/* Active Component Viewport */}
       {activeApp === 'launcher' && <DevusLauncherView />}
       {activeApp === 'client' && <DevusClientView />}
-      {activeApp === 'studio' && canAccessStudio && <DevusCosmeticsStudioView />}
-      {activeApp === 'admin' && canAccessAdmin && <DevusAdminView />}
+      {activeApp === 'admin' && <DevusAdminView />}
       <OfflineIndicator lang={lang} />
     </div>
   );

@@ -1,24 +1,13 @@
 export type Language = 'pl' | 'en';
-export type EcosystemApp = 'launcher' | 'client' | 'studio' | 'admin';
+export type EcosystemApp = 'launcher' | 'client' | 'admin';
 export type ThemeMode = 'devus-obsidian' | 'devus-amethyst' | 'devus-crimson' | 'devus-light';
 
 export type AdminRole =
   | 'Owner'
   | 'Administrator'
   | 'Developer'
-  | 'Cosmetics Manager'
   | 'Moderator'
   | 'Player';
-
-export type CosmeticCategory = 'capes' | 'hats' | 'auras' | 'wings' | 'particles';
-export type CosmeticRarity =
-  | 'Common'
-  | 'Uncommon'
-  | 'Rare'
-  | 'Epic'
-  | 'Legendary'
-  | 'Mythic'
-  | 'Exclusive';
 
 export type UpdateChannel = 'Stable' | 'Beta' | 'Dev';
 
@@ -31,14 +20,6 @@ export type ModuleCategory =
   | 'WORLD'
   | 'SOCIAL'
   | 'PERFORMANCE';
-
-export interface EquippedCosmetics {
-  capes?: string;
-  hats?: string;
-  auras?: string;
-  wings?: string;
-  particles?: string;
-}
 
 export interface DevusAccount {
   id: string;
@@ -54,53 +35,20 @@ export interface DevusAccount {
   role: AdminRole;
   blocked: boolean;
   blockReason?: string;
-  ownedCosmeticIds: string[];
-  equippedCosmetics: EquippedCosmetics;
-  favoriteCosmeticIds: string[];
+  playingOnDevusClient?: boolean;
+  activeProfileName?: string;
+  activeMcVersion?: string;
   createdAt: string;
   lastLoginAt: string;
 }
 
-export interface CosmeticCustomConfig {
-  scale?: number;
-  glowIntensity?: number;
-  speed?: number;
-  metalness?: number;
-  opacity?: number;
-  particleCount?: number;
-}
-
-export interface CosmeticItem {
-  id: string;
-  name: string;
-  descriptionPl: string;
-  descriptionEn: string;
-  category: CosmeticCategory;
-  subType: string;
-  rarity: CosmeticRarity;
-  collectionId?: string;
-  primaryColor: string;
-  secondaryColor: string;
-  accentColor: string;
-  animated: boolean;
-  animationStyle: 'pulse' | 'wave' | 'orbit' | 'flap' | 'sparkle' | 'none';
-  textureDataUrl?: string;
-  customConfig?: CosmeticCustomConfig;
-  published: boolean;
-  limited: boolean;
-  createdBy: string;
-  createdAt: string;
-}
-
-export interface CosmeticCollection {
-  id: string;
-  name: string;
-  descriptionPl: string;
-  descriptionEn: string;
-  limited: boolean;
-  published: boolean;
-  cosmeticIds: string[];
-  releaseDate: string;
+export interface DevusOnlinePlayer {
+  accountId?: string;
+  minecraftUuid: string;
+  minecraftNick: string;
+  profileName?: string;
+  mcVersion?: string;
+  startedAt: string;
 }
 
 export interface ModuleSettingDef {
@@ -187,7 +135,7 @@ export interface MinecraftVersionRecord {
 
 export interface ReleaseRecord {
   id: string;
-  component: 'Launcher' | 'Client' | 'Backend' | 'Admin' | 'CosmeticsStudio';
+  component: 'Launcher' | 'Client' | 'Backend' | 'Admin';
   version: string;
   channel: UpdateChannel;
   changelogPl: string;
@@ -208,7 +156,7 @@ export interface NewsItem {
   titleEn: string;
   summaryPl: string;
   summaryEn: string;
-  category: 'Update' | 'Cosmetics' | 'Minecraft' | 'Security';
+  category: 'Update' | 'Minecraft' | 'Security';
   imageUrl?: string;
   publishedAt: string;
   author: string;
@@ -222,17 +170,6 @@ export interface AuditLogEntry {
   target: string;
   details: string;
   timestamp: string;
-}
-
-export interface EcosystemNotification {
-  id: string;
-  type: 'update' | 'cosmetic' | 'version' | 'download' | 'integrity' | 'auth' | 'network' | 'system';
-  titlePl: string;
-  titleEn: string;
-  messagePl: string;
-  messageEn: string;
-  createdAt: string;
-  read: boolean;
 }
 
 export interface LauncherSettings {
@@ -252,7 +189,6 @@ export interface LauncherSettings {
   theme: ThemeMode;
   launchOnStartup: boolean;
   minimizeOnLaunch: boolean;
-  notificationsEnabled: boolean;
   debugMode: boolean;
 }
 
@@ -264,15 +200,12 @@ export interface ClientSettings {
   accentColor: string;
   interfaceSounds: boolean;
   fontFamily: 'Outfit' | 'Plus Jakarta Sans' | 'JetBrains Mono';
-  moduleNotifications: boolean;
   hudGlobalScale: number;
   hudGlobalOpacity: number;
-  showCosmetics: boolean;
-  showAuras: boolean;
-  showCapes: boolean;
-  showHats: boolean;
-  showParticles: boolean;
-  hideOtherPlayersCosmetics: boolean;
+  showDevusNickBadge: boolean;
+  showBadgeInTabList: boolean;
+  showBadgeInChat: boolean;
+  serverJoinAnimation: 'obsidian-warp' | 'quantum-portal' | 'cyber-grid';
   discordRpcEnabled: boolean;
   discordHideNick: boolean;
   discordHideServer: boolean;
@@ -305,7 +238,6 @@ export interface ComponentVersionManifest {
   client: string;
   backendApi: string;
   admin: string;
-  cosmeticsStudio: string;
   compatible: boolean;
   minimumSupportedLauncher: string;
   checkedAt: string;

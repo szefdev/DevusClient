@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Copy,
@@ -6,8 +6,8 @@ import {
   ExternalLink,
   FolderOpen,
   GitBranch,
+  Globe,
   HardDrive,
-  Heart,
   Home,
   Layers,
   Link as LinkIcon,
@@ -20,7 +20,6 @@ import {
   RefreshCw,
   Search,
   Settings,
-  Sparkles,
   Terminal,
   Trash2,
   Upload,
@@ -30,10 +29,11 @@ import {
 import { useDevusEcosystem } from '../context/DevusEcosystemContext';
 import { devusApi } from '../services/devusApi';
 import { DEFAULT_MODS } from '../shared/catalog';
-import type { ClientProfile, CosmeticCategory, CosmeticItem, MinecraftVersionRecord } from '../shared/types';
+import type { ClientProfile, MinecraftVersionRecord, MultiplayerServer } from '../shared/types';
 import { playDevusUiSound } from '../utils/uiSounds';
-import { MinecraftCharacter3D, type CharacterPose } from './MinecraftCharacter3D';
+import { DEVUS_NICK_BADGE_SRC, DevusNickBadge } from './DevusNickBadge';
 import { PWAInstallButton } from './PWAInstallButton';
+import { ServerJoinOverlay } from './ServerJoinOverlay';
 
 declare global {
   interface Window {
@@ -53,6 +53,8 @@ declare global {
         minecraftUuid: string;
         devusSessionToken: string | null;
         minimizeOnLaunch?: boolean;
+        quickPlayServer?: string;
+        serverJoinAnimation?: string;
         mods?: Array<{
           slug?: string;
           enabled?: boolean;
@@ -60,7 +62,6 @@ declare global {
           downloadUrl?: string;
           modrinthProjectId?: string;
         }>;
-        cosmetics?: Record<string, unknown>;
       }) => Promise<{
         launched: boolean;
         pid?: number;
@@ -104,20 +105,18 @@ declare global {
   }
 }
 
-type LauncherTab = 'home' | 'play' | 'versions' | 'mods' | 'cosmetics' | 'news' | 'settings';
+type LauncherTab = 'home' | 'play' | 'versions' | 'mods' | 'news' | 'settings';
 
 const LAUNCHER_TAB_KEY = 'devus_launcher_tab_v1';
-const VALID_LAUNCHER_TABS: LauncherTab[] = ['home', 'play', 'versions', 'mods', 'cosmetics', 'news', 'settings'];
+const VALID_LAUNCHER_TABS: LauncherTab[] = ['home', 'play', 'versions', 'mods', 'news', 'settings'];
 
 export const DevusLauncherView: React.FC = () => {
   const {
     lang,
     t,
-    deviceId,
     accountsPublic,
     activeAccount,
-    cosmeticSync,
-    cosmetics,
+    onlineDevusPlayers,
     profiles,
     activeProfile,
     setActiveProfileId,
@@ -128,19 +127,18 @@ export const DevusLauncherView: React.FC = () => {
     news,
     launcherSettings,
     clientSettings,
-    lastSyncBanner,
-    standaloneLauncherMode,
+    servers,
+    activeServerName,
+    setActiveServerName,
+    setClientInGame,
     githubUpdateInfo,
     checkingGithubUpdate,
     applyingGithubUpdate,
     checkGithubUpdate,
     applyGithubUpdate,
-    setActiveApp,
-    setClientInGame,
     loginWithMicrosoft,
-    simulateNewDeviceSync,
-    equipCosmetic,
-    unlockCosmetic,
+    updateDevusPresence,
+    refreshAll,
     saveProfile,
     deleteProfile,
     installModrinthMod,
@@ -148,6 +146,8 @@ export const DevusLauncherView: React.FC = () => {
     updateLauncherSettings,
     runVersionAction,
   } = useDevusEcosystem();
+
+  const [joiningServer, setJoiningServer] = useState<MultiplayerServer | null>(null);
 
   const [tab, setTabState] = useState<LauncherTab>(() => {
     try {
@@ -184,11 +184,6 @@ export const DevusLauncherView: React.FC = () => {
     cancelled: boolean;
   } | null>(null);
   const installCancelRef = useRef(false);
-
-  // Cosmetics filter & 3D pose
-  const [cosCategory, setCosCategory] = useState<'all' | CosmeticCategory>('all');
-  const [cosPose, setCosPose] = useState<CharacterPose>('showcase');
-  const [syncingDevice, setSyncingDevice] = useState(false);
 
   // Profile editor state (create & edit custom profiles)
   const [newProfileOpen, setNewProfileOpen] = useState(false);
@@ -268,19 +263,7 @@ export const DevusLauncherView: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, activeProfile?.minecraftVersion]);
 
-  const equippedObjects = useMemo(() => {
-    const eq = activeAccount?.equippedCosmetics || {};
-    const find = (id?: string) => cosmetics.find((c) => c.id === id) || null;
-    return {
-      capes: find(eq.capes),
-      hats: find(eq.hats),
-      wings: find(eq.wings),
-      auras: find(eq.auras),
-      particles: find(eq.particles),
-    };
-  }, [activeAccount?.equippedCosmetics, cosmetics]);
-
-  const handleLaunchGame = async (targetProfile?: ClientProfile) => {
+  const handleLaunchGame = async (targetProfile?: ClientProfile, quickPlayServer?: string) => {
     const profileToLaunch = targetProfile || activeProfile;
     if (!profileToLaunch) return;
     playDevusUiSound('launch', clientSettings?.interfaceSounds ?? true);
@@ -326,6 +309,8 @@ export const DevusLauncherView: React.FC = () => {
           minecraftUuid: activeAccount?.minecraftUuid || '00000000000000000000000000000000',
           devusSessionToken: devusApi.getToken(),
           minimizeOnLaunch: launcherSettings?.minimizeOnLaunch ?? true,
+          quickPlayServer,
+          serverJoinAnimation: clientSettings?.serverJoinAnimation || 'obsidian-warp',
           mods: profileToLaunch.mods.map((m) => ({
             slug: m.slug,
             enabled: m.enabled,
@@ -333,9 +318,9 @@ export const DevusLauncherView: React.FC = () => {
             downloadUrl: m.downloadUrl,
             modrinthProjectId: m.modrinthProjectId,
           })),
-          cosmetics: (cosmeticSync?.equippedCosmetics || {}) as Record<string, unknown>,
         });
         if (res.launched) {
+          await refreshAll();
           const mcName = res.resolvedMcVer || profileToLaunch.minecraftVersion;
           notify(
             lang === 'pl'
@@ -650,24 +635,9 @@ export const DevusLauncherView: React.FC = () => {
     { id: 'play', label: t('navPlay'), icon: <Play className="w-4 h-4" /> },
     { id: 'versions', label: t('navVersions'), icon: <Layers className="w-4 h-4" /> },
     { id: 'mods', label: t('navMods'), icon: <Package className="w-4 h-4" /> },
-    { id: 'cosmetics', label: t('navCosmetics'), icon: <Sparkles className="w-4 h-4" /> },
     { id: 'news', label: t('navNews'), icon: <Newspaper className="w-4 h-4" /> },
     { id: 'settings', label: t('navSettings'), icon: <Settings className="w-4 h-4" /> },
   ];
-
-  const ownedSet = useMemo(
-    () => new Set(cosmeticSync?.ownedCosmeticIds || activeAccount?.ownedCosmeticIds || []),
-    [cosmeticSync?.ownedCosmeticIds, activeAccount?.ownedCosmeticIds]
-  );
-
-  const favSet = useMemo(
-    () => new Set(cosmeticSync?.favoriteCosmeticIds || activeAccount?.favoriteCosmeticIds || []),
-    [cosmeticSync?.favoriteCosmeticIds, activeAccount?.favoriteCosmeticIds]
-  );
-
-  const filteredCosmetics = useMemo(() => {
-    return cosmetics.filter((c) => c.published && (cosCategory === 'all' || c.category === cosCategory));
-  }, [cosmetics, cosCategory]);
 
   return (
     <div className="flex flex-1 min-h-0 bg-zinc-50 text-zinc-900 dark:bg-[#07070b] dark:text-zinc-100">
@@ -858,13 +828,21 @@ export const DevusLauncherView: React.FC = () => {
               </div>
               <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0e0e16] p-4">
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  {lang === 'pl' ? 'Kosmetyki na koncie' : 'Account-Bound Cosmetics'}
+                  {lang === 'pl' ? 'Plakietka Devus Client' : 'Devus Client Badge'}
                 </p>
-                <p className="mt-1 text-lg font-semibold tabular-nums">
-                  {ownedSet.size} {lang === 'pl' ? 'odblokowanych' : 'unlocked'}
-                </p>
+                <div className="mt-1 flex items-center justify-between gap-2">
+                  <DevusNickBadge
+                    nick={activeAccount?.minecraftNick || 'Player'}
+                    playingOnDevusClient={true}
+                    size="sm"
+                    nickClassName="text-base font-semibold"
+                  />
+                  <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 shrink-0">
+                    {lang === 'pl' ? 'Zawsze założona' : 'Locked ON'}
+                  </span>
+                </div>
                 <p className="mt-1 text-xs font-mono text-violet-400 truncate">
-                  {cosmeticSync ? `Sync rev #${cosmeticSync.syncRevision}` : 'Offline'}
+                  {lang === 'pl' ? 'Aktywna na stałe koło nicku' : 'Permanently bound to nick'}
                 </p>
               </div>
               <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#0e0e16] p-4">
@@ -894,6 +872,95 @@ export const DevusLauncherView: React.FC = () => {
                     ? 'Wpisz własne repo poniżej'
                     : 'Enter repo below'}
                 </p>
+              </div>
+            </div>
+
+            {/* Online Players with Devus Client Nick Badge */}
+            <div className="rounded-xl border border-zinc-800 bg-[#0e0e16] p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <img
+                  src={DEVUS_NICK_BADGE_SRC}
+                  alt="Devus Client Badge"
+                  className="w-9 h-9 object-contain shrink-0 drop-shadow-[0_0_10px_rgba(168,85,247,0.75)]"
+                />
+                <div>
+                  <p className="text-sm font-semibold text-white">
+                    {lang === 'pl'
+                      ? 'Gracze z plakietką Devus Client koło nicku'
+                      : 'Players with Devus Client nick badge'}
+                  </p>
+                  <p className="text-xs text-zinc-400">
+                    {lang === 'pl'
+                      ? 'Plakietka Devus jest przypisana na stałe do konta i zawsze widoczna przy nicku.'
+                      : 'The Devus badge is permanently attached to every Devus Client nickname.'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {(onlineDevusPlayers.length > 0
+                  ? onlineDevusPlayers
+                  : accountsPublic.map((a) => ({
+                      minecraftUuid: a.minecraftUuid,
+                      minecraftNick: a.minecraftNick,
+                      mcVersion: activeProfile?.minecraftVersion || '1.21.4',
+                    }))
+                ).map((p) => (
+                  <span
+                    key={p.minecraftUuid}
+                    className="inline-flex items-center gap-2 rounded-lg border border-violet-500/40 bg-violet-950/35 px-3 py-1.5 text-xs font-medium text-violet-100"
+                  >
+                    <DevusNickBadge nick={p.minecraftNick} playingOnDevusClient={true} size="xs" />
+                    {p.mcVersion && <span className="font-mono text-[10px] text-zinc-400">{p.mcVersion}</span>}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Quick Join Multiplayer Servers Strip */}
+            <div className="rounded-xl border border-zinc-800 bg-[#0e0e16] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-violet-400" />
+                  <h2 className="text-sm font-semibold text-white">
+                    {lang === 'pl' ? 'Szybkie dołączanie na serwery Multiplayer' : 'Quick Join Multiplayer Servers'}
+                  </h2>
+                </div>
+                {activeServerName && (
+                  <span className="text-xs font-mono text-emerald-400">
+                    {lang === 'pl' ? `Aktywny serwer: ${activeServerName}` : `Connected: ${activeServerName}`}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {servers.slice(0, 4).map((srv) => {
+                  const joined = activeServerName === srv.name;
+                  return (
+                    <div
+                      key={srv.id}
+                      className={`rounded-lg border p-3 flex flex-col justify-between gap-2.5 transition-colors ${
+                        joined
+                          ? 'border-emerald-500/50 bg-emerald-950/20'
+                          : 'border-zinc-800 bg-zinc-900/60 hover:border-violet-500/45'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-bold text-white truncate">{srv.name}</p>
+                          <span className="text-[10px] font-mono text-emerald-400 shrink-0">{srv.pingMs}ms</span>
+                        </div>
+                        <p className="text-[11px] font-mono text-zinc-400 truncate">{srv.address}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setJoiningServer(srv)}
+                        className="w-full flex items-center justify-center gap-1.5 rounded-md bg-violet-600 hover:bg-violet-500 py-1.5 text-xs font-semibold text-white transition-colors"
+                      >
+                        <Play className="w-3 h-3 fill-current" />
+                        <span>{joined ? (lang === 'pl' ? 'Połączono' : 'Rejoin') : lang === 'pl' ? 'Dołącz' : 'Join'}</span>
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -980,65 +1047,6 @@ export const DevusLauncherView: React.FC = () => {
               </div>
             </div>
 
-            {/* Desktop Application & Installer Strip */}
-            <div className="rounded-xl border border-violet-500/30 bg-[#0e0e16] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-              <div className="flex items-start gap-4">
-                <img
-                  src="/assets/aistudio/Neonowy_fioletowy_emblemat_3D_D__1__db71ef5e.png"
-                  alt="Devus Desktop App"
-                  className="w-12 h-12 object-contain drop-shadow-[0_0_16px_rgba(168,85,247,0.55)] shrink-0 mt-0.5"
-                />
-                <div className="space-y-1">
-                  <p className="text-xs font-mono text-violet-400">
-                    STANDALONE DEVUS LAUNCHER APP · AUTO-UPDATES FROM GITHUB
-                  </p>
-                  <h2 className="text-lg font-bold text-white">
-                    {lang === 'pl'
-                      ? 'Zainstaluj Devus Launcher jako oddzielną aplikację na pulpit'
-                      : 'Install Devus Launcher as a Standalone Desktop Application'}
-                  </h2>
-                  <p className="text-sm text-zinc-400">
-                    {lang === 'pl'
-                      ? 'Oddzielna aplikacja launchera z automatyczną aktualizacją z GitHub Releases oraz przyciskiem Play uruchamiającym Minecraft.'
-                      : 'Dedicated launcher app with GitHub Releases auto-updating and direct Play launch into Minecraft.'}
-                  </p>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                <PWAInstallButton lang={lang} />
-                {!standaloneLauncherMode && (
-                  <a
-                    href="/?mode=launcher"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-700 hover:border-violet-500 bg-zinc-900 text-xs font-semibold text-zinc-100"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5 text-violet-400" />
-                    <span>{lang === 'pl' ? 'Tryb Launcher App' : 'Standalone Mode'}</span>
-                  </a>
-                )}
-                <a
-                  href="/api/v1/repo/export.zip"
-                  className="flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-sm font-semibold text-white transition-colors"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>{lang === 'pl' ? 'Pobierz ZIP na GitHub' : 'Download GitHub ZIP'}</span>
-                </a>
-                <a
-                  href="/api/v1/installer/download/windows"
-                  className="flex items-center gap-2 px-4 py-2 rounded-lg border border-zinc-700 hover:border-violet-500 bg-zinc-900 text-sm font-semibold text-zinc-100 transition-colors"
-                >
-                  <Download className="w-4 h-4 text-violet-400" />
-                  <span>Windows</span>
-                </a>
-                <button
-                  onClick={() => setTab('settings')}
-                  className="px-3.5 py-2 rounded-lg border border-zinc-800 hover:border-zinc-600 text-xs font-medium text-zinc-300"
-                >
-                  {lang === 'pl' ? 'Wszystkie platformy' : 'All platforms'}
-                </button>
-              </div>
-            </div>
 
             {/* Latest News Preview */}
             <section className="space-y-4">
@@ -2054,191 +2062,6 @@ export const DevusLauncherView: React.FC = () => {
           </div>
         )}
 
-        {/* ================= COSMETICS ARMORY TAB (MICROSOFT ACCOUNT BOUND) ================= */}
-        {tab === 'cosmetics' && (
-          <div className="max-w-7xl mx-auto space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h1 className="text-2xl font-bold">
-                  {lang === 'pl' ? 'Kosmetyki Konta Microsoft' : 'Microsoft Account Cosmetics'}
-                </h1>
-                <p className="text-sm text-zinc-500 dark:text-zinc-400">{t('cosmeticsBoundNote')}</p>
-              </div>
-              <div className="flex items-center gap-2.5">
-                <button
-                  onClick={async () => {
-                    setSyncingDevice(true);
-                    await simulateNewDeviceSync();
-                    setSyncingDevice(false);
-                    notify(
-                      lang === 'pl'
-                        ? 'Zasymulowano reinstalację / nowe urządzenie: wszystkie kosmetyki pobrane automatycznie z Devus API dla UUID konta Microsoft.'
-                        : 'Simulated new device / reinstall: all cosmetics re-synced automatically from Devus API for your Microsoft UUID.'
-                    );
-                  }}
-                  disabled={!activeAccount || syncingDevice}
-                  className="flex items-center gap-2 px-3.5 py-2 rounded-lg border border-violet-500/40 bg-violet-950/30 hover:bg-violet-900/40 text-xs font-semibold text-violet-200 whitespace-nowrap"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${syncingDevice ? 'animate-spin' : ''}`} />
-                  <span>
-                    {lang === 'pl' ? 'Symuluj nowe urządzenie / reinstalację' : 'Simulate New Device / Reinstall Sync'}
-                  </span>
-                </button>
-                {activeAccount &&
-                  ['Owner', 'Administrator', 'Developer', 'Cosmetics Manager'].includes(activeAccount.role) && (
-                    <button
-                      onClick={() => setActiveApp('studio')}
-                      className="px-3.5 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold whitespace-nowrap"
-                    >
-                      {lang === 'pl' ? 'Otwórz Cosmetics Studio' : 'Open Cosmetics Studio'}
-                    </button>
-                  )}
-              </div>
-            </div>
-
-            {/* UUID Binding Proof Banner */}
-            {activeAccount && cosmeticSync && (
-              <div className="rounded-xl border border-zinc-800 bg-[#0e0e16] p-4 flex flex-wrap items-center justify-between gap-4 text-xs font-mono">
-                <div className="space-y-0.5">
-                  <div className="text-zinc-400">
-                    MS Account: <span className="text-zinc-100">{activeAccount.gamertag}</span> · MC UUID:{' '}
-                    <span className="text-violet-300">{activeAccount.minecraftUuid}</span>
-                  </div>
-                  <div className="text-zinc-500">
-                    Device: <span className="text-zinc-300">{deviceId}</span> · Sync Revision:{' '}
-                    <span className="text-emerald-400">#{cosmeticSync.syncRevision}</span> · Proof:{' '}
-                    <span className="text-zinc-300">{cosmeticSync.entitlementProof || 'verified'}</span>
-                  </div>
-                </div>
-                {lastSyncBanner && <span className="text-emerald-400">Listener Active · {lastSyncBanner}</span>}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              {/* 3D Preview Column */}
-              <div className="lg:col-span-5 space-y-3">
-                <MinecraftCharacter3D
-                  skinPreset={activeAccount?.skinPreset || 'obsidian'}
-                  skinAccentHex={activeAccount?.skinAccentHex}
-                  equipped={equippedObjects}
-                  pose={cosPose}
-                  height={440}
-                />
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1 p-1 rounded-lg bg-zinc-900 border border-zinc-800">
-                    {(['showcase', 'idle', 'walk', 'jump'] as CharacterPose[]).map((p) => (
-                      <button
-                        key={p}
-                        onClick={() => setCosPose(p)}
-                        className={`px-3 py-1.5 rounded-md text-xs font-medium capitalize ${
-                          cosPose === p ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:text-white'
-                        }`}
-                      >
-                        {p}
-                      </button>
-                    ))}
-                  </div>
-                  <span className="text-xs text-zinc-500 font-mono">3D Drag & Scroll</span>
-                </div>
-              </div>
-
-              {/* Cosmetics Grid Column */}
-              <div className="lg:col-span-7 space-y-4">
-                <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-zinc-900 border border-zinc-800 w-fit">
-                  {(['all', 'capes', 'hats', 'wings', 'auras', 'particles'] as const).map((cat) => (
-                    <button
-                      key={cat}
-                      onClick={() => setCosCategory(cat)}
-                      className={`px-3 py-1.5 rounded-md text-xs font-medium capitalize ${
-                        cosCategory === cat ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:text-zinc-200'
-                      }`}
-                    >
-                      {cat}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {filteredCosmetics.map((item: CosmeticItem) => {
-                    const owned = ownedSet.has(item.id);
-                    const equipped = activeAccount?.equippedCosmetics[item.category] === item.id;
-                    const fav = favSet.has(item.id);
-                    return (
-                      <div
-                        key={item.id}
-                        className={`rounded-xl border p-4 bg-[#0e0e16] flex flex-col justify-between gap-3 ${
-                          equipped ? 'border-violet-500' : 'border-zinc-800'
-                        }`}
-                      >
-                        <div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-mono text-zinc-400">
-                              {item.category} · {item.rarity}
-                            </span>
-                            <button
-                              onClick={() => equipCosmetic(item.category, item.id, 'favorite')}
-                              aria-label={`Favorite ${item.name}`}
-                              className={fav ? 'text-pink-400' : 'text-zinc-600 hover:text-zinc-300'}
-                            >
-                              <Heart className={`w-4 h-4 ${fav ? 'fill-current' : ''}`} />
-                            </button>
-                          </div>
-                          <div className="mt-2 flex items-center gap-3">
-                            <span
-                              className="w-8 h-8 rounded-lg border border-white/10 shrink-0"
-                              style={{
-                                background: `linear-gradient(135deg, ${item.primaryColor}, ${item.secondaryColor}, ${item.accentColor})`,
-                              }}
-                            />
-                            <div className="min-w-0">
-                              <h3 className="font-semibold text-sm truncate">{item.name}</h3>
-                              <p className="text-xs text-zinc-400 line-clamp-2">
-                                {lang === 'pl' ? item.descriptionPl : item.descriptionEn}
-                              </p>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-zinc-800/80">
-                          <span className="text-xs font-mono text-zinc-500">
-                            {owned
-                              ? lang === 'pl'
-                                ? 'Przypisany do konta MS'
-                                : 'Bound to MS Account'
-                              : item.rarity === 'Exclusive'
-                              ? 'Studio Grant Only'
-                              : 'Available to bind'}
-                          </span>
-                          {owned ? (
-                            <button
-                              onClick={() =>
-                                equipCosmetic(item.category, equipped ? undefined : item.id, equipped ? 'unequip' : 'equip')
-                              }
-                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
-                                equipped
-                                  ? 'bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
-                                  : 'bg-violet-600 hover:bg-violet-500 text-white'
-                              }`}
-                            >
-                              {equipped ? (lang === 'pl' ? 'Zdejmij' : 'Unequip') : lang === 'pl' ? 'Załóż' : 'Equip'}
-                            </button>
-                          ) : item.rarity !== 'Exclusive' ? (
-                            <button
-                              onClick={() => unlockCosmetic(item.id)}
-                              className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-violet-600 text-xs font-semibold text-white transition-colors"
-                            >
-                              {lang === 'pl' ? 'Przypisz do konta' : 'Claim to Account'}
-                            </button>
-                          ) : null}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
 
         {/* ================= NEWS & RELEASES TAB ================= */}
         {tab === 'news' && (
@@ -2328,13 +2151,18 @@ export const DevusLauncherView: React.FC = () => {
                   </h2>
                   <p className="text-xs text-zinc-400">
                     {lang === 'pl'
-                      ? 'Zakładki Cosmetics Studio oraz Devus Admin są widoczne wyłącznie dla kont z rolą Admin.'
-                      : 'Cosmetics Studio and Devus Admin tabs are visible only to Admin accounts.'}
+                      ? 'Panel Devus Admin nie ma zakładki — otwórz go skrótem F2 + W i ustaw własne hasło (bez wymogu nicku).'
+                      : 'Devus Admin has no navigation tab — press F2 + W and set or enter your own admin password.'}
                   </p>
                 </div>
                 {activeAccount && (
-                  <span className="px-2.5 py-1 rounded-md border border-violet-500/40 bg-violet-950/30 text-xs font-mono text-violet-200">
-                    {activeAccount.minecraftNick} · {activeAccount.role}
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-violet-500/40 bg-violet-950/30 text-xs font-mono text-violet-200">
+                    <DevusNickBadge
+                      nick={activeAccount.minecraftNick}
+                      playingOnDevusClient={true}
+                      size="xs"
+                    />
+                    <span>· {activeAccount.role}</span>
                   </span>
                 )}
               </div>
@@ -2358,13 +2186,18 @@ export const DevusLauncherView: React.FC = () => {
                           notify(err instanceof Error ? err.message : 'Account switch failed');
                         }
                       }}
-                      className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
                         isCurrent
                           ? 'border-violet-500 bg-violet-600/20 text-white'
                           : 'border-zinc-700 bg-zinc-900 hover:border-violet-500 text-zinc-300 disabled:opacity-40'
                       }`}
                     >
-                      {acc.minecraftNick} ({acc.role})
+                      <DevusNickBadge
+                        nick={acc.minecraftNick}
+                        playingOnDevusClient={true}
+                        size="xs"
+                      />
+                      <span>({acc.role})</span>
                     </button>
                   );
                 })}
@@ -2560,8 +2393,8 @@ export const DevusLauncherView: React.FC = () => {
                     <MonitorDown className="w-4 h-4 text-violet-400" />
                     <span>
                       {lang === 'pl'
-                        ? 'Instalator Aplikacji Desktopowej (Launcher + Client + Studio + Admin)'
-                        : 'Desktop Application Installer (Launcher + Client + Studio + Admin)'}
+                        ? 'Instalator Aplikacji Desktopowej (Launcher + Client + Admin)'
+                        : 'Desktop Application Installer (Launcher + Client + Admin)'}
                     </span>
                   </h2>
                   <p className="mt-1 text-xs text-zinc-400">
@@ -2662,7 +2495,7 @@ export const DevusLauncherView: React.FC = () => {
                 </div>
                 <pre className="text-[11px] font-mono text-zinc-400 overflow-x-auto">
 {`desktop/electron/       # Electron + electron-builder (npm run dist:win | dist:linux | dist:mac)
-desktop/fabric/         # DevusCosmeticsSyncListener.java (UUID cosmetics sync on MC launch)
+desktop/fabric/         # DevusPresenceClient.java (Devus Nick Badge presence sync on MC launch)
 .github/workflows/      # devus-release.yml (CI/CD auto-builds .exe, .msi, .AppImage, .deb, .dmg -> GitHub Releases)`}
                 </pre>
               </div>
@@ -2684,17 +2517,44 @@ desktop/fabric/         # DevusCosmeticsSyncListener.java (UUID cosmetics sync o
             </div>
             <pre className="rounded-lg bg-zinc-950 border border-zinc-800 p-4 text-xs font-mono text-zinc-300 overflow-x-auto leading-relaxed">
 {`Devus/
-├── launcher/          # JavaFX · Microsoft OAuth · Xbox/XSTS · Fabric Installer · Profiles
-├── client/            # Fabric Mod · Custom MainMenu · 80+ Modules · HUD · Cosmetics · RPC
-├── cosmetics-studio/  # 3D Character Preview · Texture Editor · Animations · Collections
+├── launcher/          # JavaFX / Electron · Microsoft OAuth · Fabric Installer · Profiles
+├── client/            # Fabric Mod · Custom MainMenu · 80+ Modules · HUD · Nick Badge · RPC
 ├── admin/             # Central Console · RBAC · GitHub Releases · Audit Logs
-├── backend/           # Devus API v1 (/api/v1/auth, cosmetics, profiles, updates, admin)
+├── backend/           # Devus API v1 (/api/v1/auth, presence, profiles, updates, admin)
 ├── shared/            # Versioned Contracts · Compatibility Matrix (1.0.0) · UUID Ledger
 └── .github/workflows/ # Windows (EXE/MSI) · Linux (AppImage/DEB) · macOS (DMG)`}
             </pre>
           </div>
         </div>
       )}
+
+      <ServerJoinOverlay
+        server={joiningServer}
+        styleMode={clientSettings?.serverJoinAnimation || 'obsidian-warp'}
+        playerNick={activeAccount?.minecraftNick || 'PolskiSzefDev'}
+        showBadge={true}
+        lang={lang}
+        uiSounds={clientSettings?.interfaceSounds ?? true}
+        isDesktopApp={Boolean(window.devusDesktop?.isDesktopApp)}
+        onConnected={async (srv) => {
+          setActiveServerName(srv.name);
+          setClientInGame(true);
+          await updateDevusPresence(true, {
+            profileName: srv.name,
+            mcVersion: activeProfile?.minecraftVersion || '1.21.4',
+          });
+          notify(
+            lang === 'pl'
+              ? `Połączono z serwerem ${srv.name} (${srv.address}) z plakietką Devus!`
+              : `Connected to ${srv.name} (${srv.address}) with Devus Client badge!`
+          );
+        }}
+        onLaunchWithQuickPlay={(srv) => {
+          setJoiningServer(null);
+          handleLaunchGame(activeProfile || undefined, srv.address);
+        }}
+        onCancel={() => setJoiningServer(null)}
+      />
     </div>
   );
 };
