@@ -414,6 +414,25 @@ export function loadDatabase(): DevusDatabase {
           prof.mods.splice(2, 0, { ...iasMod, mcVersion: prof.minecraftVersion });
         }
       }
+
+      if (!Array.isArray(db.versions) || db.versions.length === 0) {
+        db.versions = [...INITIAL_VERSIONS];
+      } else {
+        for (const seedVer of INITIAL_VERSIONS) {
+          const existingVer = db.versions.find((v) => v.id === seedVer.id);
+          if (!existingVer) {
+            db.versions.push({ ...seedVer });
+          } else {
+            existingVer.recommendedFabric = seedVer.recommendedFabric;
+            existingVer.recommendedJava = seedVer.recommendedJava;
+            if (seedVer.id === '26.3' && existingVer.releaseType === 'upcoming') {
+              existingVer.releaseType = seedVer.releaseType;
+              existingVer.devusBuildReady = seedVer.devusBuildReady;
+            }
+          }
+        }
+      }
+
       cachedDb = db;
       return cachedDb;
     }

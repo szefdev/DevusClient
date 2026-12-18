@@ -165,20 +165,55 @@ function isMojangRuleAllowed(rules) {
       continue;
     }
     const osMatch = !rule.os || !rule.os.name || rule.os.name === currentOs;
-    if (osMatch) {
+    const archMatch =
+      !rule.os ||
+      !rule.os.arch ||
+      (rule.os.arch === 'x86'
+        ? process.arch === 'ia32'
+        : rule.os.arch === 'arm64' || rule.os.arch === 'aarch64'
+        ? process.arch === 'arm64'
+        : process.arch === 'x64');
+    if (osMatch && archMatch) {
       allowed = rule.action === 'allow';
     }
   }
   return allowed;
 }
 
+function compareSemver(a, b) {
+  const pa = String(a || '').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va !== vb) return va - vb;
+  }
+  return 0;
+}
+
+function getMavenCoordKey(coord, fallbackPath) {
+  const raw = String(coord || '').split('@')[0].trim();
+  const parts = raw.split(':');
+  if (parts.length >= 2 && parts[0] && parts[1]) {
+    const group = parts[0].toLowerCase();
+    const artifact = parts[1].toLowerCase();
+    const classifier = parts[3] ? `:${parts[3].toLowerCase()}` : '';
+    return `${group}:${artifact}${classifier}`;
+  }
+  return String(fallbackPath || raw).replace(/\\/g, '/').toLowerCase();
+}
+
 function mavenToPath(coord) {
-  const parts = String(coord).split(':');
+  const clean = String(coord || '').trim();
+  const [withoutExt, extPart] = clean.split('@');
+  const ext = extPart || 'jar';
+  const parts = withoutExt.split(':');
   const group = parts[0].replace(/\./g, '/');
   const artifact = parts[1];
   const version = parts[2];
   const classifier = parts[3] ? `-${parts[3]}` : '';
-  return `${group}/${artifact}/${version}/${artifact}-${version}${classifier}.jar`;
+  return `${group}/${artifact}/${version}/${artifact}-${version}${classifier}.${ext}`;
 }
 
 async function fetchJson(url, headers = {}) {
@@ -249,7 +284,11 @@ function extractArchive(archivePath, destDir) {
 
 function getJavaMajorVersion(javaExe) {
   try {
-    const out = execFileSync(javaExe, ['-version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const probeExe =
+      process.platform === 'win32' && /javaw\.exe$/i.test(javaExe)
+        ? javaExe.replace(/javaw\.exe$/i, 'java.exe')
+        : javaExe;
+    const out = execFileSync(probeExe, ['-version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     return parseJavaMajor(out);
   } catch (err) {
     const stderr = err && err.stderr ? String(err.stderr) : '';
@@ -290,15 +329,20 @@ function findRecursiveJavaBin(rootDir, exeName) {
   return null;
 }
 
-async function ensureJavaRuntime(customPath, requiredMajor) {
+async function ensureJavaRuntime(customPath, requiredMajor = 21) {
   const isWin = process.platform === 'win32';
-  const exeName = isWin ? 'javaw.exe' : 'java';
+  const exeName = isWin ? 'java.exe' : 'java';
   const cliName = isWin ? 'java.exe' : 'java';
-  const managedRoot = path.join(os.homedir(), 'devus', 'runtime', 'jre-21');
+  const safeMajor = Math.max(17, Number(requiredMajor) || 21);
+  const managedRoot = path.join(os.homedir(), 'devus', 'runtime', `jre-${safeMajor}`);
 
   const candidates = [];
   if (customPath && typeof customPath === 'string' && fs.existsSync(customPath)) {
-    candidates.push(customPath);
+    const normalizedCustom =
+      isWin && /javaw\.exe$/i.test(customPath) && fs.existsSync(customPath.replace(/javaw\.exe$/i, 'java.exe'))
+        ? customPath.replace(/javaw\.exe$/i, 'java.exe')
+        : customPath;
+    candidates.push(normalizedCustom);
   }
 
   const managed = findRecursiveJavaBin(managedRoot, exeName);
@@ -334,21 +378,29 @@ async function ensureJavaRuntime(customPath, requiredMajor) {
 
   candidates.push(cliName);
 
+  // Prefer exact Java major match first (e.g. Java 21 for 1.21.x, Java 25 for 26.x)
+  let compatibleFallback = null;
   for (const cand of candidates) {
     const major = getJavaMajorVersion(cand);
-    if (major >= requiredMajor) {
+    if (major === safeMajor) {
       return cand;
     }
+    if (major >= safeMajor && !compatibleFallback) {
+      compatibleFallback = cand;
+    }
+  }
+  if (compatibleFallback) {
+    return compatibleFallback;
   }
 
-  emitLaunchProgress(8, 'Pobieranie Java 21 (Eclipse Temurin JRE)...');
+  emitLaunchProgress(18, `Pobieranie Java ${safeMajor} (Eclipse Temurin JRE)...`);
   const adoptOs = isWin ? 'windows' : process.platform === 'darwin' ? 'mac' : 'linux';
   const adoptArch = process.arch === 'arm64' ? 'aarch64' : 'x64';
   const ext = isWin ? 'zip' : 'tar.gz';
-  const archivePath = path.join(os.homedir(), 'devus', 'runtime', `temurin-jre-21.${ext}`);
-  const jreUrl = `https://api.adoptium.net/v3/binary/latest/21/ga/${adoptOs}/${adoptArch}/jre/hotspot/normal/eclipse`;
+  const archivePath = path.join(os.homedir(), 'devus', 'runtime', `temurin-jre-${safeMajor}.${ext}`);
+  const jreUrl = `https://api.adoptium.net/v3/binary/latest/${safeMajor}/ga/${adoptOs}/${adoptArch}/jre/hotspot/normal/eclipse`;
   await downloadFile(jreUrl, archivePath);
-  emitLaunchProgress(14, 'Rozpakowywanie środowiska Java 21...');
+  emitLaunchProgress(22, `Rozpakowywanie środowiska Java ${safeMajor}...`);
   extractArchive(archivePath, managedRoot);
   try {
     fs.unlinkSync(archivePath);
@@ -357,7 +409,7 @@ async function ensureJavaRuntime(customPath, requiredMajor) {
   }
   const installed = findRecursiveJavaBin(managedRoot, exeName);
   if (!installed) {
-    throw new Error('Nie udało się odnaleźć pliku java po pobraniu JRE 21.');
+    throw new Error(`Nie udało się odnaleźć pliku java po pobraniu JRE ${safeMajor}.`);
   }
   if (!isWin) {
     try {
@@ -575,14 +627,9 @@ async function installModrinthFabricMod(slugOrId, mcVer, modsDir, visited = new 
   try {
     const gv = encodeURIComponent(JSON.stringify([mcVer]));
     const ld = encodeURIComponent(JSON.stringify(['fabric']));
-    let versions = await fetchJson(
+    const versions = await fetchJson(
       `https://api.modrinth.com/v2/project/${encodeURIComponent(key)}/version?game_versions=${gv}&loaders=${ld}`
     );
-    if (!Array.isArray(versions) || versions.length === 0) {
-      versions = await fetchJson(
-        `https://api.modrinth.com/v2/project/${encodeURIComponent(key)}/version?loaders=${ld}`
-      );
-    }
     if (!Array.isArray(versions) || versions.length === 0) return [];
     const chosen = versions[0];
     const files = chosen.files || [];
@@ -810,10 +857,7 @@ if (!gotLock) {
       fs.mkdirSync(path.join(gameDir, 'resourcepacks'), { recursive: true });
       fs.mkdirSync(path.join(gameDir, 'logs'), { recursive: true });
 
-      emitLaunchProgress(4, `Tworzenie ${profileFolderLabel}/ i sprawdzanie Java...`);
-      const javaBin = await ensureJavaRuntime(payload?.javaPath, 21);
-
-      emitLaunchProgress(16, `Pobieranie manifestu Minecraft (${requestedMc}) do ${profileFolderLabel}/...`);
+      emitLaunchProgress(6, `Pobieranie manifestu Minecraft (${requestedMc}) do ${profileFolderLabel}/...`);
       const manifest = await fetchJson('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json');
       let mcEntry = manifest.versions.find((v) => v.id === requestedMc);
       if (!mcEntry) {
@@ -836,12 +880,17 @@ if (!gotLock) {
       const mcMeta = await fetchJson(mcEntry.url);
       fs.writeFileSync(mcMetaPath, JSON.stringify(mcMeta, null, 2), 'utf8');
 
+      const requiredJava = Number(mcMeta.javaVersion?.majorVersion || 21);
+      emitLaunchProgress(14, `Sprawdzanie środowiska Java ${requiredJava} dla Minecraft ${mcVer}...`);
+      const javaBin = await ensureJavaRuntime(payload?.javaPath, requiredJava);
+
       emitLaunchProgress(24, `Pobieranie klienta Minecraft ${mcVer}...`);
       const clientJarPath = path.join(versionDir, `${mcVer}.jar`);
       await downloadFile(mcMeta.downloads.client.url, clientJarPath, mcMeta.downloads.client.sha1);
 
       emitLaunchProgress(34, 'Pobieranie bibliotek Minecraft & natives...');
-      const classpathSet = new Set();
+      // Keyed by Maven group:artifact[:classifier] so Fabric libraries cleanly override Mojang versions (e.g. ASM 9.6 -> 9.7.1)
+      const classpathMap = new Map();
       const libTasks = [];
       const nativeArchives = [];
       const mojangOs = getMojangOsName();
@@ -850,7 +899,8 @@ if (!gotLock) {
         if (!isMojangRuleAllowed(lib.rules)) continue;
         if (lib.downloads?.artifact?.url && lib.downloads?.artifact?.path) {
           const dest = path.join(librariesDir, lib.downloads.artifact.path);
-          classpathSet.add(dest);
+          const coordKey = getMavenCoordKey(lib.name, lib.downloads.artifact.path);
+          classpathMap.set(coordKey, dest);
           libTasks.push({ url: lib.downloads.artifact.url, dest, sha1: lib.downloads.artifact.sha1 });
         }
         const nativeKey = lib.natives?.[mojangOs];
@@ -901,6 +951,20 @@ if (!gotLock) {
 
       emitLaunchProgress(70, `Instalowanie Fabric Loader dla Minecraft ${mcVer}...`);
       let fabricVer = requestedFabric;
+      try {
+        const loaders = await fetchJson(`https://meta.fabricmc.net/v2/versions/loader/${encodeURIComponent(mcVer)}`);
+        if (Array.isArray(loaders) && loaders.length > 0) {
+          const preferred = loaders.find((l) => l.loader?.stable) || loaders[0];
+          const latestVer = preferred?.loader?.version;
+          const requestedExists = loaders.some((l) => l.loader?.version === requestedFabric);
+          if (latestVer && (!requestedExists || compareSemver(latestVer, requestedFabric) > 0)) {
+            fabricVer = latestVer;
+          }
+        }
+      } catch {
+        // Ignore loader list lookup failure and try requestedFabric directly
+      }
+
       let fabricProfile = null;
       try {
         fabricProfile = await fetchJson(
@@ -923,11 +987,12 @@ if (!gotLock) {
         const rel = mavenToPath(flib.name);
         const base = (flib.url || 'https://maven.fabricmc.net/').replace(/\/+$/, '');
         const dest = path.join(librariesDir, rel);
-        classpathSet.add(dest);
-        fabricLibTasks.push({ url: `${base}/${rel}`, dest });
+        const coordKey = getMavenCoordKey(flib.name, rel);
+        classpathMap.set(coordKey, dest);
+        fabricLibTasks.push({ url: `${base}/${rel}`, dest, sha1: flib.sha1 });
       }
-      await runBatch(fabricLibTasks, 8, (t) => downloadFile(t.url, t.dest));
-      classpathSet.add(clientJarPath);
+      await runBatch(fabricLibTasks, 8, (t) => downloadFile(t.url, t.dest, t.sha1));
+      classpathMap.set('__minecraft_client__', clientJarPath);
 
       emitLaunchProgress(82, 'Instalowanie moda Devus Client, Fabric API, ModMenu i IAS w instancji...');
       stageDevusClientMod(gameDir, mcVer, payload);
@@ -997,8 +1062,13 @@ if (!gotLock) {
 
       emitLaunchProgress(94, `Uruchamianie Minecraft ${mcVer} z modem Devus Client...`);
       const cpSeparator = process.platform === 'win32' ? ';' : ':';
-      const classpath = Array.from(classpathSet).join(cpSeparator);
+      const classpath = Array.from(new Set(classpathMap.values())).join(cpSeparator);
       const mainClass = fabricProfile.mainClass || 'net.fabricmc.loader.impl.launch.knot.KnotClient';
+      const fabricJvmArgs = Array.isArray(fabricProfile.arguments?.jvm)
+        ? fabricProfile.arguments.jvm.filter(
+            (arg) => typeof arg === 'string' && arg.trim() && !arg.startsWith('-Xmx') && !arg.startsWith('-Xms')
+          )
+        : [];
 
       const args = [
         `-Xmx${safeRam}M`,
@@ -1006,6 +1076,7 @@ if (!gotLock) {
         `-Djava.library.path=${nativesDir}`,
         '-Dminecraft.launcher.brand=Devus-Launcher',
         '-Dminecraft.launcher.version=1.0.0',
+        ...fabricJvmArgs,
         '-cp',
         classpath,
         mainClass,
@@ -1035,6 +1106,7 @@ if (!gotLock) {
       const child = spawn(javaBin, args, {
         cwd: gameDir,
         detached: true,
+        windowsHide: true,
         stdio: ['ignore', 'ignore', 'pipe'],
       });
 
